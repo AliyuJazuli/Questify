@@ -754,12 +754,18 @@ function renderInstallSection() {
         <button id="install-app-btn" class="btn btn-sm">Install app</button>
       </div>
       ${isConfirmingAppInstall ? `
-        <div class="confirm-inline settings-install-confirm" role="alertdialog" aria-labelledby="install-app-confirm-title">
-          <strong id="install-app-confirm-title">Install Questify on this device?</strong>
-          <p>Continue to open the installation prompt.</p>
-          <button type="button" class="btn-secondary btn-sm" id="cancel-install-app-btn">Not now</button>
-          <button type="button" class="btn-sm" id="confirm-install-app-btn">Continue</button>
-        </div>
+        <dialog class="settings-install-dialog" id="install-app-dialog" aria-labelledby="install-app-confirm-title" aria-describedby="install-app-confirm-copy">
+          <div class="settings-install-dialog__brand">
+            <img src="logo.svg" alt="" width="42" height="42">
+            <span class="dashboard-section__eyebrow">QUESTIFY FOR THIS DEVICE</span>
+          </div>
+          <h2 id="install-app-confirm-title">Install Questify?</h2>
+          <p id="install-app-confirm-copy">Add Questify to your home screen or desktop for quick access to your habits and focus tools.</p>
+          <div class="settings-install-dialog__actions">
+            <button type="button" class="btn-secondary" id="cancel-install-app-btn" autofocus>Not now</button>
+            <button type="button" class="btn" id="confirm-install-app-btn">Continue</button>
+          </div>
+        </dialog>
       ` : ""}
     </div>
   `;
@@ -3685,6 +3691,11 @@ function initCustomTooltips() {
     const target = event.target.closest("[data-tooltip]");
     if (target && !target.contains(event.relatedTarget)) hideCustomTooltip();
   });
+  document.addEventListener("click", (event) => {
+    if (event.target instanceof Element && event.target.closest("#sidebar-collapse-btn")) {
+      hideCustomTooltip();
+    }
+  });
   window.addEventListener("scroll", positionCustomTooltip, true);
   window.addEventListener("resize", positionCustomTooltip);
 
@@ -4207,6 +4218,9 @@ function renderTodaySummaryCard() {
             ? "Goal reached"
             : `${remaining} more ${remaining === 1 ? "check-in" : "check-ins"} to go`}
         </strong>
+        <button type="button" class="dashboard-goal-summary__edit" data-open-daily-goal-settings aria-label="Edit daily goal in settings">
+          Edit daily goal
+        </button>
       </div>
     </div>
   `;
@@ -6151,12 +6165,17 @@ function renderPictureInPictureContent() {
         <header><strong>Session note</strong><button type="button" class="btn-secondary btn-sm" data-pip-unpin="session-note" data-pip-item-id="${escapeAttribute(item.id)}">Unpin note</button></header>
         <label class="sr-only" for="session-note-pip-content-${escapeAttribute(item.id)}">Focus note</label>
         <textarea id="session-note-pip-content-${escapeAttribute(item.id)}" data-pip-session-note="${escapeAttribute(item.id)}" maxlength="500" placeholder="Add a thought…">${escapeHTML(active.sessionNote || "")}</textarea>
-        <div class="sticky-note-card__colors" role="group" aria-label="Note color">
-          ${LOCKIN_NOTE_COLORS.map(({ value, label }) => `
-            <button type="button" class="lockin-note-swatch ${color === value ? "is-selected" : ""}" data-pip-note-color="${value}" data-pip-session-color="${escapeAttribute(item.id)}" aria-label="${label}" aria-pressed="${color === value}" style="--swatch-color:${value}"></button>
-          `).join("")}
-          <label class="lockin-sticky-note__custom">Custom<input type="color" value="${color}" data-pip-session-custom="${escapeAttribute(item.id)}" aria-label="Choose a custom session note color"></label>
-        </div>
+        <details class="sticky-note-card__more">
+          <summary aria-label="More note options" title="More note options"><span aria-hidden="true">•••</span></summary>
+          <div class="sticky-note-card__menu">
+            <div class="sticky-note-card__colors" role="group" aria-label="Note color">
+              ${LOCKIN_NOTE_COLORS.map(({ value, label }) => `
+                <button type="button" class="lockin-note-swatch ${color === value ? "is-selected" : ""}" data-pip-note-color="${value}" data-pip-session-color="${escapeAttribute(item.id)}" aria-label="${label}" aria-pressed="${color === value}" style="--swatch-color:${value}"></button>
+              `).join("")}
+              <label class="lockin-sticky-note__custom">Custom<input type="color" value="${color}" data-pip-session-custom="${escapeAttribute(item.id)}" aria-label="Choose a custom session note color"></label>
+            </div>
+          </div>
+        </details>
       </section>
     `;
     }
@@ -6165,11 +6184,12 @@ function renderPictureInPictureContent() {
     const color = /^#[0-9a-f]{6}$/i.test(note.color || "") ? note.color : "#fff1a8";
     return `
       <section class="note-pip saved-note-pip" data-pip-saved-note="${escapeAttribute(note.id)}" style="--lockin-note-color:${color};--lockin-note-ink:${getLockInNoteInk(color)}" aria-label="Sticky note">
-        <header><input id="saved-note-pip-title-${escapeAttribute(note.id)}" data-pip-saved-title="${escapeAttribute(note.id)}" type="text" maxlength="80" value="${escapeAttribute(note.title)}" aria-label="Note title"><button type="button" class="btn-secondary btn-sm" data-pip-unpin="saved-note" data-pip-item-id="${escapeAttribute(note.id)}">Unpin note</button></header>
+        <header><input id="saved-note-pip-title-${escapeAttribute(note.id)}" data-pip-saved-title="${escapeAttribute(note.id)}" data-note-title="${escapeAttribute(note.id)}" type="text" maxlength="80" value="${escapeAttribute(note.title)}" aria-label="Note title"><button type="button" class="btn-secondary btn-sm" data-pip-unpin="saved-note" data-pip-item-id="${escapeAttribute(note.id)}">Unpin note</button></header>
         <div
           id="saved-note-pip-content-${escapeAttribute(note.id)}"
           class="sticky-note-card__content"
           data-pip-saved-content="${escapeAttribute(note.id)}"
+          data-note-content="${escapeAttribute(note.id)}"
           contenteditable="true"
           role="textbox"
           aria-multiline="true"
@@ -6177,14 +6197,19 @@ function renderPictureInPictureContent() {
           data-placeholder="Write a thought…"
           spellcheck="true"
         >${getStickyNoteContentHtml(note)}</div>
-        ${renderStickyNoteScreenshot(note, true)}
-        <div class="sticky-note-card__colors" role="group" aria-label="Note color">
-          ${LOCKIN_NOTE_COLORS.map(({ value, label }) => `
-            <button type="button" class="lockin-note-swatch ${color === value ? "is-selected" : ""}" data-pip-note-color="${value}" data-pip-saved-color="${escapeAttribute(note.id)}" data-color="${value}" aria-label="${label}" aria-pressed="${color === value}" style="--swatch-color:${value}"></button>
-          `).join("")}
-          <label class="lockin-sticky-note__custom">Custom<input type="color" value="${color}" data-pip-saved-custom="${escapeAttribute(note.id)}" aria-label="Choose a custom sticky note color"></label>
+        ${renderStickyNoteScreenshot(note)}
+        <div class="sticky-note-card__actions">
+          ${renderStickyNoteScreenshotButton(note.id)}
+          ${renderStickyNoteMoreMenu(note.id, `
+            <div class="sticky-note-card__colors" role="group" aria-label="Note color">
+              ${LOCKIN_NOTE_COLORS.map(({ value, label }) => `
+                <button type="button" class="lockin-note-swatch ${color === value ? "is-selected" : ""}" data-pip-note-color="${value}" data-pip-saved-color="${escapeAttribute(note.id)}" data-color="${value}" aria-label="${label}" aria-pressed="${color === value}" style="--swatch-color:${value}"></button>
+              `).join("")}
+              <label class="lockin-sticky-note__custom">Custom<input type="color" value="${color}" data-pip-saved-custom="${escapeAttribute(note.id)}" aria-label="Choose a custom sticky note color"></label>
+            </div>
+            ${getStickyNoteScreenshot(note) ? `<button type="button" class="btn-secondary btn-sm" data-note-screenshot-remove="${escapeAttribute(note.id)}">Remove screenshot</button>` : ""}
+          `)}
         </div>
-        <small class="note-pip__updated" data-pip-saved-updated="${escapeAttribute(note.id)}">Updated ${escapeHTML(formatRelativeTime(note.updatedAt))}</small>
       </section>
     `;
   }).join("");
@@ -6241,6 +6266,8 @@ function startNewLockInFromPictureInPicture(completedId) {
 }
 
 function attachPictureInPictureHandlers(pipWindow) {
+  attachStickyNoteMenuDismissHandlers(pipWindow.document);
+  attachStickyNoteEditorHandlers(pipWindow.document);
   pipWindow.document.querySelectorAll("[data-pip-unpin]").forEach((button) => {
     button.addEventListener("click", () => {
       removePictureInPictureItem(button.dataset.pipUnpin, button.dataset.pipItemId || getActiveLockIn()?.id);
@@ -6294,23 +6321,6 @@ function attachPictureInPictureHandlers(pipWindow) {
       syncSessionNoteInput();
     });
   });
-  pipWindow.document.querySelectorAll("[data-pip-saved-title], [data-pip-saved-content]").forEach((input) => {
-    input.addEventListener("input", () => {
-      const note = state.notes.find((item) => item.id === (input.dataset.pipSavedTitle || input.dataset.pipSavedContent));
-      if (!note) return;
-      if (input.hasAttribute("data-pip-saved-title")) note.title = input.value.slice(0, 80);
-      else saveStickyNoteContent(note, input);
-      note.updatedAt = new Date().toISOString();
-      saveState();
-      syncStickyNotePopupEditor(note);
-      syncAppFloatingWidgetNote();
-      const updated = pipWindow.document.querySelector(`[data-pip-saved-updated="${CSS.escape(note.id)}"]`);
-      if (updated) updated.textContent = "Updated just now";
-    });
-  });
-  pipWindow.document.querySelectorAll("[data-pip-saved-screenshot-remove]").forEach((button) => {
-    button.addEventListener("click", () => removeStickyNoteScreenshot(button.dataset.pipSavedScreenshotRemove));
-  });
   pipWindow.document.querySelectorAll("[data-pip-session-color]").forEach((button) => {
     button.addEventListener("click", () => {
       if (getActiveLockIn()?.id === button.dataset.pipSessionColor) {
@@ -6352,13 +6362,23 @@ function resizePictureInPictureWindow() {
 }
 
 function getPictureInPictureWindowSize(items) {
-  const noteCount = items.filter((item) => item.kind !== "timer").length;
+  const noteItems = items.filter((item) => item.kind !== "timer");
+  const noteCount = noteItems.length;
   const hasTimer = items.some((item) => item.kind === "timer");
-  const width = noteCount ? 360 : 320;
+  const width = noteCount ? 420 : 320;
   const itemCount = noteCount + Number(hasTimer);
+  const noteHeight = noteItems.reduce((total, item) => {
+    const note = item.kind === "saved-note"
+      ? state.notes.find((savedNote) => savedNote.id === item.id)
+      : null;
+    const textHeight = note
+      ? Math.min(260, Math.ceil(String(note.content || "").length / 120) * 44)
+      : 0;
+    return total + 350 + textHeight + (note && getStickyNoteScreenshot(note) ? 160 : 0);
+  }, 0);
   const height = Math.min(
-    720,
-    Math.max(260, (hasTimer ? 300 : 0) + noteCount * 300 + Math.max(0, itemCount - 1) * 8 + 16)
+    760,
+    Math.max(260, (hasTimer ? 300 : 0) + noteHeight + Math.max(0, itemCount - 1) * 8 + 16)
   );
   return { width, height };
 }
@@ -7257,27 +7277,69 @@ function renderStickyNoteContentEditor(note, id) {
 
 function renderStickyNoteToolbar(noteId) {
   return `
-    <div class="sticky-note-card__toolbar" role="toolbar" aria-label="Note formatting">
+    <div class="sticky-note-card__toolbar" role="toolbar" aria-label="Text formatting">
       <button type="button" data-note-format="bold" data-note-format-id="${escapeAttribute(noteId)}" aria-label="Bold" title="Bold"><strong>B</strong></button>
       <button type="button" data-note-format="italic" data-note-format-id="${escapeAttribute(noteId)}" aria-label="Italic" title="Italic"><em>I</em></button>
       <button type="button" data-note-format="underline" data-note-format-id="${escapeAttribute(noteId)}" aria-label="Underline" title="Underline"><u>U</u></button>
       <button type="button" data-note-format="strikeThrough" data-note-format-id="${escapeAttribute(noteId)}" aria-label="Strikethrough" title="Strikethrough"><s>S</s></button>
       <button type="button" data-note-format="insertUnorderedList" data-note-format-id="${escapeAttribute(noteId)}" aria-label="Bulleted list" title="Bulleted list">•</button>
-      <button type="button" class="sticky-note-card__screenshot" data-note-screenshot="${escapeAttribute(noteId)}" aria-label="Capture a screenshot from a chosen screen or window" title="Capture a screenshot from a chosen screen or window">${renderAppIcon("camera")}<span>Screenshot</span></button>
     </div>
   `;
 }
 
-function renderStickyNoteScreenshot(note, inPictureInPicture = false) {
+function renderStickyNoteScreenshotButton(noteId) {
+  return `
+    <button type="button" class="sticky-note-card__screenshot" data-note-screenshot="${escapeAttribute(noteId)}" aria-label="Capture a screenshot from a chosen screen or window" title="Capture a screenshot from a chosen screen or window">
+      ${renderAppIcon("camera")}<span>Screenshot</span>
+    </button>
+  `;
+}
+
+function renderStickyNoteMoreMenu(noteId, content, open = false) {
+  return `
+    <details class="sticky-note-card__more" ${open ? "open" : ""}>
+      <summary aria-label="More note options" title="More note options"><span aria-hidden="true">•••</span></summary>
+      <div class="sticky-note-card__menu">
+        ${renderStickyNoteToolbar(noteId)}
+        ${content}
+      </div>
+    </details>
+  `;
+}
+
+const stickyNoteMenuDismissRoots = new WeakSet();
+
+function attachStickyNoteMenuDismissHandlers(root = document) {
+  if (stickyNoteMenuDismissRoots.has(root)) return;
+  stickyNoteMenuDismissRoots.add(root);
+
+  root.addEventListener("click", (event) => {
+    const target = event.target;
+    if (target && typeof target.closest === "function" && target.closest(".sticky-note-card__more")) return;
+    root.querySelectorAll(".sticky-note-card__more[open]").forEach((menu) => {
+      menu.open = false;
+    });
+  });
+
+  root.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    const openMenus = [...root.querySelectorAll(".sticky-note-card__more[open]")];
+    if (!openMenus.length) return;
+    event.preventDefault();
+    const focusedMenu = event.target?.closest?.(".sticky-note-card__more[open]") || openMenus[0];
+    openMenus.forEach((menu) => {
+      menu.open = false;
+    });
+    focusedMenu.querySelector("summary")?.focus();
+  });
+}
+
+function renderStickyNoteScreenshot(note) {
   const screenshot = getStickyNoteScreenshot(note);
   if (!screenshot) return "";
-  const removeButton = inPictureInPicture
-    ? `<button type="button" data-pip-saved-screenshot-remove="${escapeAttribute(note.id)}">Remove screenshot</button>`
-    : `<button type="button" data-note-screenshot-remove="${escapeAttribute(note.id)}">Remove screenshot</button>`;
   return `
     <figure class="sticky-note-screenshot">
-      <img src="${escapeAttribute(screenshot)}" alt="Screenshot attached to ${escapeAttribute(note.title || "sticky note")}" loading="lazy">
-      <figcaption>${removeButton}</figcaption>
+      <img src="${escapeAttribute(screenshot)}" alt="Screenshot attached to ${escapeAttribute(note.title || "sticky note")}" loading="eager" decoding="async">
     </figure>
   `;
 }
@@ -7449,7 +7511,7 @@ function renderStickyNotePopup() {
         <div class="sticky-note-card__header">
           <span class="sticky-note-card__pin-indicator">Sticky note</span>
           <span class="sticky-note-card__updated">${escapeHTML(formatRelativeTime(note.updatedAt))}</span>
-          <button type="button" class="btn-secondary btn-sm" id="saved-note-pip-btn">${isPinnedAboveWindows ? "Unpin note" : "Pin note above windows"}</button>
+          <button type="button" class="btn-secondary btn-sm" id="saved-note-pip-btn">${isPinnedAboveWindows ? "Unpin note" : "Pin above windows"}</button>
           <button type="button" class="btn-secondary btn-sm" data-note-window-close aria-label="Close sticky note">×</button>
         </div>
         <label class="sr-only" for="note-window-title">Note title</label>
@@ -7457,16 +7519,19 @@ function renderStickyNotePopup() {
         <label class="sr-only" for="note-window-content">Note content</label>
         ${renderStickyNoteContentEditor(note, "note-window-content")}
         ${renderStickyNoteScreenshot(note)}
-        ${renderStickyNoteToolbar(note.id)}
-        <div class="sticky-note-card__colors" role="group" aria-label="Note color">
-          ${LOCKIN_NOTE_COLORS.map(({ value, label }) => `
-            <button type="button" class="lockin-note-swatch ${color === value ? "is-selected" : ""}" data-note-color-id="${escapeAttribute(note.id)}" data-note-color="${value}" aria-label="${label}" aria-pressed="${color === value}" style="--swatch-color:${value}"></button>
-          `).join("")}
-          <label class="lockin-sticky-note__custom">Custom<input type="color" value="${color}" data-note-custom-color="${escapeAttribute(note.id)}" aria-label="Choose a custom note color"></label>
-        </div>
         <div class="sticky-note-card__actions">
-          <span class="sticky-note-window__sync" role="status">Edits save automatically and sync with Questify.</span>
+          ${renderStickyNoteScreenshotButton(note.id)}
+          ${renderStickyNoteMoreMenu(note.id, `
+            <div class="sticky-note-card__colors" role="group" aria-label="Note color">
+              ${LOCKIN_NOTE_COLORS.map(({ value, label }) => `
+                <button type="button" class="lockin-note-swatch ${color === value ? "is-selected" : ""}" data-note-color-id="${escapeAttribute(note.id)}" data-note-color="${value}" aria-label="${label}" aria-pressed="${color === value}" style="--swatch-color:${value}"></button>
+              `).join("")}
+              <label class="lockin-sticky-note__custom">Custom<input type="color" value="${color}" data-note-custom-color="${escapeAttribute(note.id)}" aria-label="Choose a custom note color"></label>
+            </div>
+            ${getStickyNoteScreenshot(note) ? `<button type="button" class="btn-secondary btn-sm" data-note-screenshot-remove="${escapeAttribute(note.id)}">Remove screenshot</button>` : ""}
+          `)}
         </div>
+        <div class="sticky-note-window__sync" role="status">Edits save automatically and sync with Questify.</div>
       </article>
     </section>
   `;
@@ -7527,6 +7592,7 @@ function syncSavedNotePictureInPicture() {
     const customColor = card?.querySelector(`[data-pip-saved-custom="${CSS.escape(note.id)}"]`);
     if (customColor) customColor.value = color;
   });
+  resizePictureInPictureWindow();
 }
 
 function syncStickyNotePopupEditor(note) {
@@ -7621,10 +7687,15 @@ function renderFloatingPopupItem(item) {
         spellcheck="true"
       >${getStickyNoteContentHtml(note)}</div>
       ${renderStickyNoteScreenshot(note)}
-      ${renderStickyNoteToolbar(note.id)}
-      <div class="floating-tool-colors" role="group" aria-label="Sticky note color">
-        ${LOCKIN_NOTE_COLORS.map(({ value, label }) => `<button type="button" class="lockin-note-swatch ${color === value ? "is-selected" : ""}" data-floating-saved-color="${escapeAttribute(note.id)}" data-color="${value}" aria-label="${label}" aria-pressed="${color === value}" style="--swatch-color:${value}"></button>`).join("")}
-        <label class="lockin-sticky-note__custom">Custom<input type="color" value="${color}" data-floating-saved-custom="${escapeAttribute(note.id)}" aria-label="Choose a custom sticky note color"></label>
+      <div class="sticky-note-card__actions">
+        ${renderStickyNoteScreenshotButton(note.id)}
+        ${renderStickyNoteMoreMenu(note.id, `
+          <div class="sticky-note-card__colors floating-tool-colors" role="group" aria-label="Sticky note color">
+            ${LOCKIN_NOTE_COLORS.map(({ value, label }) => `<button type="button" class="lockin-note-swatch ${color === value ? "is-selected" : ""}" data-floating-saved-color="${escapeAttribute(note.id)}" data-color="${value}" aria-label="${label}" aria-pressed="${color === value}" style="--swatch-color:${value}"></button>`).join("")}
+            <label class="lockin-sticky-note__custom">Custom<input type="color" value="${color}" data-floating-saved-custom="${escapeAttribute(note.id)}" aria-label="Choose a custom sticky note color"></label>
+          </div>
+          ${getStickyNoteScreenshot(note) ? `<button type="button" class="btn-secondary btn-sm" data-note-screenshot-remove="${escapeAttribute(note.id)}">Remove screenshot</button>` : ""}
+        `)}
       </div>
       <small class="floating-tool-updated">Updated ${escapeHTML(formatRelativeTime(note.updatedAt))}</small>
     </article>
@@ -7717,6 +7788,7 @@ function syncFloatingPopupEditors(targetDocument = document) {
 }
 
 function attachFloatingPopupHandlers(targetDocument = document) {
+  attachStickyNoteMenuDismissHandlers(targetDocument);
   attachStickyNoteEditorHandlers(targetDocument);
   targetDocument.querySelectorAll("[data-floating-pip-toggle]").forEach((button) => {
     button.addEventListener("click", toggleFloatingPopupPictureInPicture);
@@ -7932,6 +8004,7 @@ async function toggleFloatingPopupPictureInPicture() {
 }
 
 function attachStickyNotePopupHandlers() {
+  attachStickyNoteMenuDismissHandlers();
   attachStickyNoteEditorHandlers();
   document.querySelectorAll("[data-note-color-id]").forEach((button) => {
     button.addEventListener("click", () => updateStickyNoteColor(button.dataset.noteColorId, button.dataset.noteColor));
@@ -7975,36 +8048,43 @@ function renderStickyNoteCard(note) {
   return `
     <article class="sticky-note-card ${isPinnedAboveWindows ? "is-pinned" : ""}" data-note-card="${escapeAttribute(note.id)}" style="--lockin-note-color:${color};--lockin-note-ink:${getLockInNoteInk(color)}">
       <div class="sticky-note-card__header">
-        <span class="sticky-note-card__pin-indicator">${isPinnedAboveWindows ? "Pinned above windows" : "Sticky note"}</span>
+        <input id="note-title-${escapeAttribute(note.id)}" class="sticky-note-card__title" type="text" maxlength="80" value="${escapeAttribute(note.title)}" data-note-title="${escapeAttribute(note.id)}" aria-label="Note title">
         <span class="sticky-note-card__updated">${escapeHTML(formatRelativeTime(note.updatedAt))}</span>
-        <button type="button" class="sticky-note-favorite ${note.favorite ? "is-favorite" : ""}" data-note-favorite="${escapeAttribute(note.id)}" aria-label="${note.favorite ? "Remove from" : "Add to"} favorites: ${escapeAttribute(note.title)}" aria-pressed="${Boolean(note.favorite)}" title="${note.favorite ? "Remove from favorites" : "Add to favorites"}">${note.favorite ? "★" : "☆"}</button>
       </div>
-      <label class="sr-only" for="note-title-${escapeAttribute(note.id)}">Note title</label>
-      <input id="note-title-${escapeAttribute(note.id)}" class="sticky-note-card__title" type="text" maxlength="80" value="${escapeAttribute(note.title)}" data-note-title="${escapeAttribute(note.id)}" aria-label="Note title">
       <label class="sr-only" for="note-content-${escapeAttribute(note.id)}">Note content</label>
       ${renderStickyNoteContentEditor(note, `note-content-${note.id}`)}
       ${renderStickyNoteScreenshot(note)}
-      ${renderStickyNoteToolbar(note.id)}
-      <div class="sticky-note-card__colors" role="group" aria-label="Note color">
-        ${LOCKIN_NOTE_COLORS.map(({ value, label }) => `
-          <button type="button" class="lockin-note-swatch ${color === value ? "is-selected" : ""}" data-note-color-id="${escapeAttribute(note.id)}" data-note-color="${value}" aria-label="${label}" aria-pressed="${color === value}" style="--swatch-color:${value}"></button>
-        `).join("")}
-        <label class="lockin-sticky-note__custom">Custom<input type="color" value="${color}" data-note-custom-color="${escapeAttribute(note.id)}" aria-label="Choose a custom note color"></label>
-      </div>
       <div class="sticky-note-card__actions">
-        <button type="button" class="btn-secondary btn-sm" data-note-pip="${escapeAttribute(note.id)}">${isPinnedAboveWindows ? "Unpin note" : "Pin above windows"}</button>
-        ${confirmingDelete
-          ? `<span class="sticky-note-card__confirm">Delete this note?</span>
-             <button type="button" class="btn-delete btn-sm" data-note-delete-confirm="${escapeAttribute(note.id)}">Delete</button>
-             <button type="button" class="btn-secondary btn-sm" data-note-delete-cancel>Keep</button>`
-          : `<button type="button" class="btn-delete btn-sm" data-note-delete="${escapeAttribute(note.id)}">Delete</button>`
-        }
+        ${renderStickyNoteScreenshotButton(note.id)}
+        <button type="button" class="btn-secondary btn-sm sticky-note-card__pin" data-note-pip="${escapeAttribute(note.id)}" aria-label="${isPinnedAboveWindows ? "Unpin note" : "Pin note above windows"}">
+          <span class="sticky-note-card__pin-label">${isPinnedAboveWindows ? "Unpin note" : "Pin above windows"}</span>
+          <span class="sticky-note-card__pin-label-short" aria-hidden="true">${isPinnedAboveWindows ? "Unpin" : "Pin"}</span>
+        </button>
+        ${renderStickyNoteMoreMenu(note.id, `
+          <div class="sticky-note-card__colors" role="group" aria-label="Note color">
+            ${LOCKIN_NOTE_COLORS.map(({ value, label }) => `
+              <button type="button" class="lockin-note-swatch ${color === value ? "is-selected" : ""}" data-note-color-id="${escapeAttribute(note.id)}" data-note-color="${value}" aria-label="${label}" aria-pressed="${color === value}" style="--swatch-color:${value}"></button>
+            `).join("")}
+            <label class="lockin-sticky-note__custom">Custom<input type="color" value="${color}" data-note-custom-color="${escapeAttribute(note.id)}" aria-label="Choose a custom note color"></label>
+          </div>
+          <div class="sticky-note-card__menu-actions">
+            <button type="button" class="btn-secondary btn-sm sticky-note-favorite ${note.favorite ? "is-favorite" : ""}" data-note-favorite="${escapeAttribute(note.id)}" aria-label="${note.favorite ? "Remove from" : "Add to"} favorites: ${escapeAttribute(note.title)}" aria-pressed="${Boolean(note.favorite)}">${note.favorite ? "★ Remove favorite" : "☆ Add to favorites"}</button>
+            ${getStickyNoteScreenshot(note) ? `<button type="button" class="btn-secondary btn-sm" data-note-screenshot-remove="${escapeAttribute(note.id)}">Remove screenshot</button>` : ""}
+            ${confirmingDelete
+              ? `<span class="sticky-note-card__confirm">Delete this note?</span>
+                 <button type="button" class="btn-delete btn-sm" data-note-delete-confirm="${escapeAttribute(note.id)}">Delete</button>
+                 <button type="button" class="btn-secondary btn-sm" data-note-delete-cancel>Keep</button>`
+              : `<button type="button" class="btn-delete btn-sm" data-note-delete="${escapeAttribute(note.id)}">Delete note</button>`
+            }
+          </div>
+        `, confirmingDelete)}
       </div>
     </article>
   `;
 }
 
 function attachStickyNotesHandlers() {
+  attachStickyNoteMenuDismissHandlers();
   const createNote = () => {
     const now = new Date().toISOString();
     const note = {
@@ -8083,12 +8163,12 @@ function attachStickyNoteEditorHandlers(root = document) {
       if (input.hasAttribute("data-note-title")) note.title = input.value.slice(0, 80);
       else saveStickyNoteContent(note, input);
       note.updatedAt = new Date().toISOString();
-      const card = input.closest("[data-note-card]");
-      const updatedLabel = card?.querySelector(".sticky-note-card__updated");
+      const card = input.closest("[data-note-card], [data-pip-saved-note]");
+      const updatedLabel = card?.querySelector(".sticky-note-card__updated, .note-pip__updated");
       if (updatedLabel) updatedLabel.textContent = "just now";
       saveState();
       syncAppFloatingWidgetNote();
-      syncStickyNotePopupEditor(note);
+      if (input.hasAttribute("data-note-content")) syncStickyNotePopupEditor(note);
       syncSavedNotePictureInPicture();
     });
   });
@@ -8097,7 +8177,12 @@ function attachStickyNoteEditorHandlers(root = document) {
     button.addEventListener("pointerdown", (event) => event.preventDefault());
     button.addEventListener("click", () => {
       const command = button.dataset.noteFormat;
-      const editor = root.querySelector(`[data-note-content="${CSS.escape(button.dataset.noteFormatId)}"]`);
+      const noteContainer = button.closest(
+        "[data-note-card], .floating-tool-card--note, .note-pip, .sticky-note-card--window"
+      );
+      const editor = noteContainer?.querySelector(
+        `[data-note-content="${CSS.escape(button.dataset.noteFormatId)}"]`
+      );
       if (!editor || !STICKY_NOTE_FORMAT_COMMANDS.has(command)) return;
       const editorDocument = editor.ownerDocument;
       if (typeof editorDocument.execCommand !== "function") {
@@ -8810,7 +8895,7 @@ const views = {
 
     <section class="settings-section card settings-goal-card" aria-labelledby="daily-goal-settings-title">
       <div class="settings-card-heading">
-        <h3 id="daily-goal-settings-title">Daily goal</h3>
+        <h3 id="daily-goal-settings-title" tabindex="-1">Daily goal</h3>
         <p class="text-muted">Choose how many check-ins count toward your goal.</p>
       </div>
       <div class="settings-row">
@@ -9110,6 +9195,13 @@ function attachChallengeListDelegation(listElId) {
 function attachDashboardHandlers() {
   attachChallengeListDelegation("dashboard-overdue-list");
   attachChallengeListDelegation("dashboard-due-today-list");
+
+  document.querySelector("[data-open-daily-goal-settings]")?.addEventListener("click", () => {
+    navigateTo("settings");
+    const goalHeading = document.getElementById("daily-goal-settings-title");
+    goalHeading?.scrollIntoView({ block: "center" });
+    goalHeading?.focus({ preventScroll: true });
+  });
 
   // First-time user: Add First Challenge button
   const firstChallengeBtn = document.getElementById("first-challenge-btn");
@@ -10649,6 +10741,30 @@ async function importQuestifyData(file) {
 }
 
 function attachSettingsHandlers() {
+  const installDialog = document.getElementById("install-app-dialog");
+  const closeInstallDialog = (restoreFocus = true) => {
+    isConfirmingAppInstall = false;
+    if (installDialog?.open) installDialog.close();
+    else installDialog?.removeAttribute("open");
+    renderView();
+    if (restoreFocus) document.getElementById("install-app-btn")?.focus();
+  };
+  if (installDialog) {
+    if (typeof installDialog.showModal === "function" && !installDialog.open) {
+      installDialog.showModal();
+      document.getElementById("cancel-install-app-btn")?.focus();
+    } else if (!installDialog.open) {
+      installDialog.setAttribute("open", "");
+    }
+    installDialog.addEventListener("cancel", (event) => {
+      event.preventDefault();
+      closeInstallDialog();
+    });
+    installDialog.addEventListener("click", (event) => {
+      if (event.target === installDialog) closeInstallDialog();
+    });
+  }
+
   document.getElementById("export-data-btn")?.addEventListener("click", exportQuestifyData);
 
   const importDataButton = document.getElementById("import-data-btn");
@@ -10698,12 +10814,13 @@ function attachSettingsHandlers() {
   });
 
   document.getElementById("cancel-install-app-btn")?.addEventListener("click", () => {
-    isConfirmingAppInstall = false;
-    renderView();
+    closeInstallDialog();
   });
 
   document.getElementById("confirm-install-app-btn")?.addEventListener("click", async () => {
     isConfirmingAppInstall = false;
+    if (installDialog?.open) installDialog.close();
+    else installDialog?.removeAttribute("open");
     const installPrompt = deferredInstallPrompt;
     if (!installPrompt) {
       renderView();
@@ -11127,6 +11244,7 @@ function constrainAppFloatingWidgets() {
 window.addEventListener("resize", constrainAppFloatingWidgets);
 
 function attachAppFloatingWidgetHandlers() {
+  attachStickyNoteMenuDismissHandlers();
   document.querySelectorAll("[data-floating-widget-close]").forEach((button) => {
     button.addEventListener("click", () => {
       setFloatingWidget(button.dataset.floatingWidgetClose, null);
@@ -11421,13 +11539,17 @@ function applyNavigationLayout() {
   if (button) {
     if (isMobileSidebar) {
       button.setAttribute("aria-expanded", String(isMobileNavigationOpen));
-      button.setAttribute("aria-label", isMobileNavigationOpen ? "Close navigation" : "Open navigation");
-      button.title = isMobileNavigationOpen ? "Close navigation" : "Open navigation";
+      const label = isMobileNavigationOpen ? "Close navigation" : "Open navigation";
+      button.setAttribute("aria-label", label);
+      button.dataset.tooltip = label;
+      button.removeAttribute("title");
       button.textContent = isMobileNavigationOpen ? "×" : "☰";
     } else {
       button.setAttribute("aria-expanded", String(!isSidebarCollapsed));
-      button.setAttribute("aria-label", isSidebarCollapsed ? "Expand navigation" : "Collapse navigation");
-      button.title = isSidebarCollapsed ? "Expand navigation" : "Collapse navigation";
+      const label = isSidebarCollapsed ? "Expand navigation" : "Collapse navigation";
+      button.setAttribute("aria-label", label);
+      button.dataset.tooltip = label;
+      button.removeAttribute("title");
       button.textContent = isSidebarCollapsed ? "›" : "‹";
     }
   }
