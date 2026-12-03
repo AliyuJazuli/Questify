@@ -15616,6 +15616,24 @@ body.nav-layout-sidebar .app-nav-secondary .app-nav-section + .app-nav-section {
   flex-basis: 100%;
 }
 
+.sticky-note-card__menu-actions .sticky-note-card__favorite {
+  display: inline-flex;
+  width: auto;
+  height: auto;
+  flex: 0 1 auto;
+  align-items: center;
+  justify-content: center;
+  padding: 0.35rem 0.55rem;
+  border-radius: 0.45rem;
+  font-size: 0.74rem;
+  line-height: 1.2;
+  white-space: normal;
+}
+
+.sticky-note-card__menu-actions .sticky-note-card__favorite.is-favorite {
+  color: #825314;
+}
+
 .questify-pip-layout .note-pip {
   position: relative;
   overflow: visible;
@@ -16763,18 +16781,20 @@ body.nav-layout-sidebar .app-nav-secondary .app-nav-section + .app-nav-section {
 }
 
 .sticky-notes-grid {
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), min(100%, 520px)));
+  justify-content: start;
 }
 
 .sticky-notes-grid > .sticky-note-card {
   box-sizing: border-box;
-  width: min(100%, 520px);
+  width: 100%;
+  max-width: 520px;
   height: 340px;
   min-height: 340px;
   max-height: 340px;
   gap: 0.5rem;
   padding: 0.8rem;
-  justify-self: center;
+  justify-self: stretch;
   grid-template-rows: auto minmax(0, 1fr) auto auto;
 }
 
@@ -16861,7 +16881,7 @@ body.nav-layout-sidebar .app-nav-secondary .app-nav-section + .app-nav-section {
 
 @media (max-width: 900px) {
   .sticky-notes-grid {
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), min(100%, 520px)));
   }
 }
 
@@ -16906,4 +16926,151 @@ body.nav-layout-sidebar .app-nav-secondary .app-nav-section + .app-nav-section {
     width: 1.9rem;
     height: 1.9rem;
   }
+}
+
+body.nav-layout-bottom .app-nav-primary .app-nav__btn > .nav-label,
+body.nav-layout-bottom .app-nav-secondary > .app-nav__more-toggle > .nav-label {
+  display: none;
+}
+
+.questify-pip-layout {
+  grid-template-rows: repeat(var(--pip-item-count, 1), minmax(0, 1fr));
+  overflow: hidden;
+}
+
+body.has-pinned-timer:not(.has-pinned-note) .questify-pip-layout {
+  grid-template-rows: minmax(0, 1fr);
+}
+
+body.has-pinned-note:not(.has-pinned-timer) .questify-pip-layout {
+  grid-template-rows: repeat(var(--pip-note-count, 1), minmax(0, 1fr));
+  overflow-y: auto;
+}
+
+body.has-pinned-timer.has-pinned-note .questify-pip-layout {
+  grid-template-rows: minmax(0, 1fr) repeat(var(--pip-note-count, 1), minmax(0, 1fr));
+  overflow-y: auto;
+}
+
+body.has-pinned-timer.has-pinned-note .questify-pip-layout .lockin-pip__clock {
+  width: min(100%, 122px);
+}
+
+.questify-pip-layout .lockin-pip {
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  align-content: stretch;
+  gap: 6px;
+  padding: 9px;
+}
+
+.questify-pip-layout .lockin-pip__header {
+  min-width: 0;
+  gap: 5px;
+}
+
+.questify-pip-layout .lockin-pip__header strong {
+  min-width: 0;
+  font-size: 0.76rem;
+}
+
+.questify-pip-layout .lockin-pip__header button {
+  flex: 0 0 auto;
+}
+
+.questify-pip-layout .lockin-pip__clock {
+  width: min(100%, 148px);
+  min-height: 0;
+  aspect-ratio: 1;
+  margin: auto;
+}
+
+.questify-pip-layout .lockin-pip__dial {
+  width: 100%;
+  height: 100%;
+  transform: none;
+}
+
+.questify-pip-layout .lockin-pip__dial-track {
+  fill: none;
+  stroke: color-mix(in srgb, var(--color-text) 10%, transparent);
+  stroke-width: 1;
+}
+
+.questify-pip-layout .lockin-pip__dial-ticks {
+  fill: none;
+  stroke: color-mix(in srgb, var(--color-text) 36%, transparent);
+  stroke-width: 1.4;
+  stroke-linecap: round;
+}
+
+.questify-pip-layout .lockin-pip__dial-tick.is-major {
+  stroke: color-mix(in srgb, var(--color-text) 58%, transparent);
+  stroke-width: 2;
+}
+
+.questify-pip-layout .lockin-pip__dial-marker {
+  fill: var(--color-focus);
+  stroke: var(--color-surface-solid);
+  stroke-width: 2;
+  filter: drop-shadow(0 1px 3px color-mix(in srgb, var(--color-focus) 52%, transparent));
+}
+
+.questify-pip-layout .lockin-pip__clock-readout {
+  gap: 1px;
+}
+
+.questify-pip-layout .lockin-pip__clock-readout strong {
+  font-size: 2.45rem;
+  line-height: 0.95;
+  font-variant-numeric: tabular-nums;
+}
+
+.questify-pip-layout .lockin-pip__clock-readout > span:not(.sr-only) {
+  color: var(--color-text-muted);
+  font-size: 0.58rem;
+  font-weight: 800;
+  letter-spacing: 0.18em;
+}
+
+.questify-pip-layout .lockin-pip__actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.questify-pip-layout .lockin-pip__actions > button {
+  min-width: 0;
+  min-height: 30px;
+  padding: 0.3rem 0.35rem;
+  font-size: 0.66rem;
+  line-height: 1.15;
+}
+
+.questify-pip-layout .lockin-pip__actions > [data-pip-break-end] {
+  grid-column: 1 / -1;
+}
+
+.questify-pip-layout .note-pip {
+  padding: 8px;
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+  gap: 5px;
+}
+
+.questify-pip-layout .note-pip .sticky-note-card__content,
+.questify-pip-layout .note-pip textarea {
+  min-height: 0;
+}
+
+.questify-pip-layout .note-pip .sticky-note-screenshot,
+.questify-pip-layout .note-pip .sticky-note-screenshot img {
+  max-height: 48px;
+}
+
+.questify-pip-layout .note-pip .sticky-note-screenshot {
+  overflow: hidden;
+}
+
+.questify-pip-layout .note-pip .sticky-note-card__menu {
+  top: auto;
+  bottom: calc(100% + 0.35rem);
 }

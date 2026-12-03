@@ -3548,6 +3548,7 @@ function openPastHabitSettings() {
 
 let customTooltipTarget = null;
 let customTooltipObserver = null;
+let customTooltipDismissedTarget = null;
 
 function moveTitleAttributesToTooltips(root) {
   const elements = [];
@@ -3666,11 +3667,15 @@ function initCustomTooltips() {
   document.addEventListener("pointerover", (event) => {
     if (event.pointerType === "touch" || !(event.target instanceof Element)) return;
     const target = event.target.closest("[data-tooltip]");
-    if (target) showCustomTooltip(target);
+    if (target && target !== customTooltipDismissedTarget) showCustomTooltip(target);
   });
   document.addEventListener("pointerout", (event) => {
     if (!(event.target instanceof Element)) return;
     const target = event.target.closest("[data-tooltip]");
+    if (target && target === customTooltipDismissedTarget) {
+      hideCustomTooltip();
+      return;
+    }
     if (
       target &&
       target === customTooltipTarget &&
@@ -3689,10 +3694,16 @@ function initCustomTooltips() {
   document.addEventListener("focusout", (event) => {
     if (!(event.target instanceof Element)) return;
     const target = event.target.closest("[data-tooltip]");
-    if (target && !target.contains(event.relatedTarget)) hideCustomTooltip();
+    if (target && !target.contains(event.relatedTarget)) {
+      if (target === customTooltipDismissedTarget) customTooltipDismissedTarget = null;
+      hideCustomTooltip();
+    }
   });
   document.addEventListener("click", (event) => {
-    if (event.target instanceof Element && event.target.closest("#sidebar-collapse-btn")) {
+    if (!(event.target instanceof Element)) return;
+    const target = event.target.closest("#sidebar-collapse-btn, .app-nav__btn");
+    if (target) {
+      customTooltipDismissedTarget = target;
       hideCustomTooltip();
     }
   });
@@ -6102,13 +6113,7 @@ function renderPictureInPictureContent() {
   const timerMarkup = activeTimer && activeTimer.isOnBreak ? `
     <section class="lockin-pip lockin-pip--break" aria-label="Lock In break timer">
       <header class="lockin-pip__header"><strong id="lockin-pip-title">${escapeHTML(activeTimer.title)} · Break</strong><button type="button" class="btn-secondary btn-sm" data-pip-unpin="timer">Unpin timer</button></header>
-      <div class="lockin-pip__clock">
-        <svg class="lockin-pip__dial" viewBox="0 0 120 120" role="progressbar" aria-label="Break progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-          <circle class="lockin-pip__dial-track" cx="60" cy="60" r="48"></circle>
-          <circle id="lockin-pip-progress" class="lockin-pip__dial-progress" cx="60" cy="60" r="48"></circle>
-        </svg>
-        <div class="lockin-pip__clock-readout"><strong id="lockin-pip-timer"></strong><span>Break remaining</span></div>
-      </div>
+      ${renderLockInPipDial("Break")}
       <div class="lockin-pip__actions">
         <button type="button" class="btn-secondary btn-sm" data-pip-pause>${activeTimer.isPaused ? "Resume break" : "Pause break"}</button>
         <button type="button" class="btn btn-sm" data-pip-break-end="${escapeAttribute(activeTimer.id)}">End break &amp; resume focus</button>
@@ -6130,13 +6135,7 @@ function renderPictureInPictureContent() {
   ` : activeTimer ? `
     <section class="lockin-pip" aria-label="Lock In timer">
       <header class="lockin-pip__header"><strong id="lockin-pip-title">${escapeHTML(activeTimer.title)}</strong><button type="button" class="btn-secondary btn-sm" data-pip-unpin="timer">Unpin timer</button></header>
-      <div class="lockin-pip__clock">
-        <svg class="lockin-pip__dial" viewBox="0 0 120 120" role="progressbar" aria-label="Focus session progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-          <circle class="lockin-pip__dial-track" cx="60" cy="60" r="48"></circle>
-          <circle id="lockin-pip-progress" class="lockin-pip__dial-progress" cx="60" cy="60" r="48"></circle>
-        </svg>
-        <div class="lockin-pip__clock-readout"><strong id="lockin-pip-timer"></strong><span>Focus remaining</span></div>
-      </div>
+      ${renderLockInPipDial("Focus")}
       <div class="lockin-pip__actions">
         <button type="button" class="btn-secondary btn-sm" data-pip-pause>${activeTimer.isPaused ? "Resume" : "Pause"}</button>
         <button type="button" class="btn-secondary btn-sm" data-pip-break-start="${escapeAttribute(activeTimer.id)}">Take 5-minute break</button>
@@ -6223,6 +6222,27 @@ function renderPictureInPictureContent() {
   if (activeTimer) updateLockInPictureInPicture(activeTimer, getLockInElapsedSeconds(activeTimer));
   pipWindow.document.body.classList.toggle("is-floating-transparent", state.preferences.floatingWindowsTransparent);
   resizePictureInPictureWindow();
+}
+
+function renderLockInPipDial(periodLabel) {
+  const ticks = Array.from({ length: 60 }, (_, minute) => {
+    const innerY = minute % 5 === 0 ? 11 : 8;
+    return `<line class="lockin-pip__dial-tick ${minute % 5 === 0 ? "is-major" : ""}" x1="60" y1="4" x2="60" y2="${innerY}" transform="rotate(${minute * 6} 60 60)"></line>`;
+  }).join("");
+  return `
+    <div class="lockin-pip__clock">
+      <svg class="lockin-pip__dial" viewBox="0 0 120 120" role="progressbar" aria-label="${periodLabel} session progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+        <circle class="lockin-pip__dial-track" cx="60" cy="60" r="48"></circle>
+        <g class="lockin-pip__dial-ticks" aria-hidden="true">${ticks}</g>
+        <circle id="lockin-pip-progress" class="lockin-pip__dial-marker" cx="60" cy="12" r="3.5"></circle>
+      </svg>
+      <div class="lockin-pip__clock-readout">
+        <strong id="lockin-pip-timer" aria-label="${periodLabel} time remaining"></strong>
+        <span>MIN</span>
+        <span class="sr-only" id="lockin-pip-timer-detail"></span>
+      </div>
+    </div>
+  `;
 }
 
 function startNewLockInFromPictureInPicture(completedId) {
@@ -6365,21 +6385,10 @@ function getPictureInPictureWindowSize(items) {
   const noteItems = items.filter((item) => item.kind !== "timer");
   const noteCount = noteItems.length;
   const hasTimer = items.some((item) => item.kind === "timer");
-  const width = noteCount ? 420 : 320;
-  const itemCount = noteCount + Number(hasTimer);
-  const noteHeight = noteItems.reduce((total, item) => {
-    const note = item.kind === "saved-note"
-      ? state.notes.find((savedNote) => savedNote.id === item.id)
-      : null;
-    const textHeight = note
-      ? Math.min(260, Math.ceil(String(note.content || "").length / 120) * 44)
-      : 0;
-    return total + 350 + textHeight + (note && getStickyNoteScreenshot(note) ? 160 : 0);
-  }, 0);
-  const height = Math.min(
-    760,
-    Math.max(260, (hasTimer ? 300 : 0) + noteHeight + Math.max(0, itemCount - 1) * 8 + 16)
-  );
+  const width = noteCount ? 400 : 300;
+  const height = hasTimer
+    ? noteCount ? Math.min(760, 520 + (noteCount - 1) * 220) : 320
+    : Math.min(700, 360 + Math.max(0, noteCount - 1) * 220);
   return { width, height };
 }
 
@@ -6541,30 +6550,28 @@ function updateLockInPictureInPicture(active, elapsedSec) {
     return;
   }
   if (title) title.textContent = active.isOnBreak ? `${active.title} · Break` : active.title;
+  const durationSeconds = active.isOnBreak
+    ? (Number(active.breakDurationMinutes) || 5) * 60
+    : active.targetMinutes * 60;
+  const elapsedSeconds = active.isOnBreak ? getLockInBreakElapsedSeconds(active) : elapsedSec;
+  const remainingSeconds = Math.max(0, durationSeconds - elapsedSeconds);
+  const progressPercent = (elapsedSeconds / durationSeconds) * 100;
+  const clampedPercent = Math.min(100, Math.max(0, progressPercent));
   if (timer) {
-    if (active.isOnBreak) {
-      const remainingBreak = Math.max(
-        0,
-        (Number(active.breakDurationMinutes) || 5) * 60 - getLockInBreakElapsedSeconds(active)
-      );
-      timer.textContent = `${active.isPaused ? "Paused · " : ""}${formatLockInClock(remainingBreak)} break`;
-    } else {
-      const remaining = Math.max(0, active.targetMinutes * 60 - elapsedSec);
-      timer.textContent = active.isPaused
-        ? `Paused · ${formatLockInClock(remaining)}`
-        : remaining > 0
-          ? formatLockInClock(remaining)
-          : `+${formatLockInClock(elapsedSec - active.targetMinutes * 60)}`;
+    timer.textContent = String(Math.ceil(remainingSeconds / 60));
+    timer.setAttribute(
+      "aria-label",
+      `${active.isPaused ? "Paused. " : ""}${active.isOnBreak ? "Break" : "Focus"} time remaining: ${formatLockInClock(remainingSeconds)}`
+    );
+    const timerDetail = pipWindow.document.getElementById("lockin-pip-timer-detail");
+    if (timerDetail) {
+      timerDetail.textContent = `${active.isPaused ? "Paused. " : ""}${active.isOnBreak ? "Break" : "Focus"} remaining ${formatLockInClock(remainingSeconds)}`;
     }
   }
   if (progress) {
-    const progressPercent = active.isOnBreak
-      ? (getLockInBreakElapsedSeconds(active) / ((Number(active.breakDurationMinutes) || 5) * 60)) * 100
-      : (elapsedSec / (active.targetMinutes * 60)) * 100;
-    const clampedPercent = Math.min(100, Math.max(0, progressPercent));
-    const circumference = 2 * Math.PI * 48;
-    progress.style.strokeDasharray = `${circumference}`;
-    progress.style.strokeDashoffset = `${circumference * (1 - clampedPercent / 100)}`;
+    const angle = (clampedPercent / 100) * Math.PI * 2;
+    progress.setAttribute("cx", String(60 + Math.sin(angle) * 48));
+    progress.setAttribute("cy", String(60 - Math.cos(angle) * 48));
     progress.closest('[role="progressbar"]')?.setAttribute("aria-valuenow", String(Math.round(clampedPercent)));
   }
   const pauseButton = pipWindow.document.querySelector("[data-pip-pause]");
@@ -8068,7 +8075,7 @@ function renderStickyNoteCard(note) {
             <label class="lockin-sticky-note__custom">Custom<input type="color" value="${color}" data-note-custom-color="${escapeAttribute(note.id)}" aria-label="Choose a custom note color"></label>
           </div>
           <div class="sticky-note-card__menu-actions">
-            <button type="button" class="btn-secondary btn-sm sticky-note-favorite ${note.favorite ? "is-favorite" : ""}" data-note-favorite="${escapeAttribute(note.id)}" aria-label="${note.favorite ? "Remove from" : "Add to"} favorites: ${escapeAttribute(note.title)}" aria-pressed="${Boolean(note.favorite)}">${note.favorite ? "★ Remove favorite" : "☆ Add to favorites"}</button>
+            <button type="button" class="btn-secondary btn-sm sticky-note-card__favorite ${note.favorite ? "is-favorite" : ""}" data-note-favorite="${escapeAttribute(note.id)}" aria-label="${note.favorite ? "Remove from" : "Add to"} favorites: ${escapeAttribute(note.title)}" aria-pressed="${Boolean(note.favorite)}">${note.favorite ? "★ Remove favorite" : "☆ Add to favorites"}</button>
             ${getStickyNoteScreenshot(note) ? `<button type="button" class="btn-secondary btn-sm" data-note-screenshot-remove="${escapeAttribute(note.id)}">Remove screenshot</button>` : ""}
             ${confirmingDelete
               ? `<span class="sticky-note-card__confirm">Delete this note?</span>
