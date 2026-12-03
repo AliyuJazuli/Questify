@@ -2,7 +2,7 @@
   "name": "Questify",
   "short_name": "Questify",
   "id": "/",
-  "description": "Build daily habits, track challenges, and stay focused with streaks, XP, badges, and a weekly calendar.",
+  "description": "A gamified habit and challenge tracker with flexible sticky notes, streaks, XP, badges, and a calendar.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

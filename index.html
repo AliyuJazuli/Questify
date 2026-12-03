@@ -3,28 +3,33 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Questify — Build habits, earn streaks</title>
-  <meta name="description" content="Build daily habits, track challenges, and stay focused with Questify. Turn small wins into lasting routines with streaks, XP, badges, and a weekly calendar.">
+  <title>Questify — Gamified Habit &amp; Challenge Tracker</title>
+  <meta name="description" content="Questify is a gamified habit and challenge tracker with flexible sticky notes, streaks, XP, badges, and a calendar to keep your progress together.">
   <meta name="author" content="Aliyu Muhammad Jazuli">
   <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
   <meta name="google-site-verification" content="KygdRzP9SjeJACyAkETodHC9Zl6L5okWZuWyTA2SWU0">
+  <script>
+    window.dataLayer = window.dataLayer || [];
+    function gtag(){window.dataLayer.push(arguments);}
+    gtag('js', new Date());
+  </script>
   <link rel="canonical" href="https://questify-hydev.netlify.app/">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Questify">
-  <meta property="og:title" content="Questify — Build habits, earn streaks">
-  <meta property="og:description" content="Build daily habits, track challenges, and stay focused. Turn small wins into lasting routines with streaks, XP, badges, and a weekly calendar.">
+  <meta property="og:title" content="Questify — Gamified Habit &amp; Challenge Tracker">
+  <meta property="og:description" content="A gamified habit and challenge tracker with flexible sticky notes, streaks, XP, badges, and a calendar.">
   <meta property="og:url" content="https://questify-hydev.netlify.app/">
   <meta property="og:image" content="https://questify-hydev.netlify.app/social-preview.png">
   <meta property="og:image:secure_url" content="https://questify-hydev.netlify.app/social-preview.png">
   <meta property="og:image:type" content="image/png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="Questify — build habits, earn streaks. Your daily routine, one small win at a time.">
+  <meta property="og:image:alt" content="Questify — a gamified habit and challenge tracker with sticky notes.">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Questify — Build habits, earn streaks">
-  <meta name="twitter:description" content="Build daily habits, track challenges, and stay focused. Turn small wins into lasting routines.">
+  <meta name="twitter:title" content="Questify — Gamified Habit &amp; Challenge Tracker">
+  <meta name="twitter:description" content="A gamified habit and challenge tracker with flexible sticky notes, streaks, XP, and a calendar.">
   <meta name="twitter:image" content="https://questify-hydev.netlify.app/social-preview.png">
-  <meta name="twitter:image:alt" content="Questify — build habits, earn streaks. Your daily routine, one small win at a time.">
+  <meta name="twitter:image:alt" content="Questify — a gamified habit and challenge tracker with sticky notes.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600;12..96,700;12..96,800&display=swap" rel="stylesheet">
@@ -47,7 +52,7 @@
       "@type": "WebApplication",
       "name": "Questify",
       "url": "https://questify-hydev.netlify.app/",
-      "description": "Build daily habits, track challenges, and stay focused with streaks, XP, badges, and a weekly calendar.",
+      "description": "A gamified habit and challenge tracker with flexible sticky notes, streaks, XP, badges, and a calendar.",
       "author": {
         "@type": "Person",
         "name": "Aliyu Muhammad Jazuli"
@@ -84,6 +89,24 @@
       </svg>
       <span id="pull-refresh-label">Pull to refresh</span>
     </div>
+    <svg class="icon-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <symbol id="icon-home" viewBox="0 0 24 24"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/></symbol>
+      <symbol id="icon-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/><circle cx="12" cy="12" r="10"/></symbol>
+      <symbol id="icon-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></symbol>
+      <symbol id="icon-lock" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></symbol>
+      <symbol id="icon-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></symbol>
+      <symbol id="icon-award" viewBox="0 0 24 24"><circle cx="12" cy="8" r="6"/><path d="m8 13-1 9 5-3 5 3-1-9"/></symbol>
+      <symbol id="icon-note" viewBox="0 0 24 24"><path d="M5 3h14v18H5zM8 8h8M8 12h8M8 16h5"/></symbol>
+      <symbol id="icon-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></symbol>
+      <symbol id="icon-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="m19.4 15 .1.1 1.4 1.1-1.4 2.4-1.7-.7a8 8 0 0 1-1.8 1l-.3 1.8h-2.8l-.3-1.8a8 8 0 0 1-1.8-1l-1.7.7-1.4-2.4 1.4-1.1a7 7 0 0 1 0-2l-1.4-1.1 1.4-2.4 1.7.7a8 8 0 0 1 1.8-1l.3-1.8h2.8l.3 1.8a8 8 0 0 1 1.8 1l1.7-.7 1.4 2.4-1.4 1.1a7 7 0 0 1 0 2Z" transform="translate(-1 -1) scale(.98)"/></symbol>
+      <symbol id="icon-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
+      <symbol id="icon-bell" viewBox="0 0 24 24"><path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></symbol>
+      <symbol id="icon-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+      <symbol id="icon-repeat" viewBox="0 0 24 24"><path d="m17 2 4 4-4 4M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4m14-1v2a3 3 0 0 1-3 3H3"/></symbol>
+      <symbol id="icon-book" viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v17H6.5A2.5 2.5 0 0 0 4 22zM4 5.5v16.5M8 7h8M8 11h8"/></symbol>
+      <symbol id="icon-alert" viewBox="0 0 24 24"><path d="M12 3 2.8 19a1.5 1.5 0 0 0 1.3 2.2h15.8a1.5 1.5 0 0 0 1.3-2.2zM12 9v5M12 17.5v.1"/></symbol>
+      <symbol id="icon-camera" viewBox="0 0 24 24"><path d="M4 7h3l1.5-2h7L17 7h3a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z"/><circle cx="12" cy="13" r="3.5"/></symbol>
+    </svg>
     <header class="app-header" id="app-header">
       <div class="container app-header__inner">
         <div class="app-sidebar-heading">
@@ -97,27 +120,27 @@
           <div class="app-nav-primary" aria-label="Primary destinations">
             <div class="app-nav-section" aria-label="Workspace">
               <span class="app-nav-section__label nav-label">Workspace</span>
-              <button class="app-nav__btn" data-view="dashboard" aria-label="Dashboard" title="Dashboard"><span class="nav-icon" aria-hidden="true">⌂</span><span class="nav-label">Dashboard</span></button>
-              <button class="app-nav__btn" data-view="habits" aria-label="Habits" title="Habits"><span class="nav-icon" aria-hidden="true">✓</span><span class="nav-label">Habits</span></button>
-              <button class="app-nav__btn" data-view="calendar" aria-label="Calendar" title="Calendar"><span class="nav-icon" aria-hidden="true">▦</span><span class="nav-label">Calendar</span></button>
-              <button class="app-nav__btn" data-view="lockin" aria-label="Lock In" title="Lock In"><span class="nav-icon" aria-hidden="true">🔒</span><span class="nav-label">Lock In</span></button>
+              <button class="app-nav__btn" data-view="dashboard" aria-label="Dashboard" title="Dashboard"><span class="nav-icon" aria-hidden="true"><svg><use href="#icon-home"></use></svg></span><span class="nav-label">Dashboard</span></button>
+              <button class="app-nav__btn" data-view="habits" aria-label="Habits" title="Habits"><span class="nav-icon" aria-hidden="true"><svg><use href="#icon-check"></use></svg></span><span class="nav-label">Habits</span></button>
+              <button class="app-nav__btn" data-view="calendar" aria-label="Calendar" title="Calendar"><span class="nav-icon" aria-hidden="true"><svg><use href="#icon-calendar"></use></svg></span><span class="nav-label">Calendar</span></button>
+              <button class="app-nav__btn" data-view="lockin" aria-label="Lock In" title="Lock In"><span class="nav-icon" aria-hidden="true"><svg><use href="#icon-lock"></use></svg></span><span class="nav-label">Lock In</span></button>
             </div>
           </div>
           <div class="app-nav-secondary" aria-label="More destinations">
             <div class="app-nav-more-menu" id="app-nav-more">
               <div class="app-nav-section app-nav-section--more" aria-label="Progress">
                 <span class="app-nav-section__label nav-label">Progress</span>
-                <button class="app-nav__btn" data-view="challenges" aria-label="Challenges" title="Challenges"><span class="nav-icon" aria-hidden="true">◎</span><span class="nav-label">Challenges</span></button>
-                <button class="app-nav__btn" data-view="badges" aria-label="Badges" title="Badges"><span class="nav-icon" aria-hidden="true">✦</span><span class="nav-label">Badges</span></button>
-                <button class="app-nav__btn" data-view="notes" aria-label="Sticky Notes" title="Sticky Notes"><span class="nav-icon" aria-hidden="true">▤</span><span class="nav-label">Sticky Notes</span></button>
+                <button class="app-nav__btn" data-view="challenges" aria-label="Challenges" title="Challenges"><span class="nav-icon" aria-hidden="true"><svg><use href="#icon-target"></use></svg></span><span class="nav-label">Challenges</span></button>
+                <button class="app-nav__btn" data-view="badges" aria-label="Badges" title="Badges"><span class="nav-icon" aria-hidden="true"><svg><use href="#icon-award"></use></svg></span><span class="nav-label">Badges</span></button>
+                <button class="app-nav__btn" data-view="notes" aria-label="Sticky Notes" title="Sticky Notes"><span class="nav-icon" aria-hidden="true"><svg><use href="#icon-note"></use></svg></span><span class="nav-label">Sticky Notes</span></button>
               </div>
               <div class="app-nav-section app-nav-section--more" aria-label="Account">
                 <span class="app-nav-section__label nav-label">Account</span>
-                <button class="app-nav__btn" data-view="profile" aria-label="Profile" title="Profile"><span class="nav-icon" aria-hidden="true">◉</span><span class="nav-label">Profile</span></button>
-                <button class="app-nav__btn" data-view="settings" aria-label="Settings" title="Settings"><span class="nav-icon" aria-hidden="true">⚙</span><span class="nav-label">Settings</span></button>
+                <button class="app-nav__btn" data-view="profile" aria-label="Profile" title="Profile"><span class="nav-icon" aria-hidden="true"><svg><use href="#icon-user"></use></svg></span><span class="nav-label">Profile</span></button>
+                <button class="app-nav__btn" data-view="settings" aria-label="Settings" title="Settings"><span class="nav-icon" aria-hidden="true"><svg><use href="#icon-settings"></use></svg></span><span class="nav-label">Settings</span></button>
               </div>
             </div>
-            <button type="button" class="app-nav__btn app-nav__more-toggle" id="nav-more-toggle" aria-expanded="false" aria-controls="app-nav-more" aria-label="More navigation" title="More"><span class="nav-icon" aria-hidden="true">•••</span><span class="nav-label">More</span></button>
+            <button type="button" class="app-nav__btn app-nav__more-toggle" id="nav-more-toggle" aria-expanded="false" aria-controls="app-nav-more" aria-label="More navigation" title="More"><span class="nav-icon" aria-hidden="true"><svg><use href="#icon-more"></use></svg></span><span class="nav-label">More</span></button>
           </div>
         </nav>
 
@@ -129,7 +152,7 @@
             aria-haspopup="true"
             aria-expanded="false"
           >
-            🔔
+            <svg class="notification-icon" aria-hidden="true"><use href="#icon-bell"></use></svg>
             <span id="notif-badge" class="notif-badge is-hidden" aria-hidden="true">0</span>
           </button>
           <div id="notif-panel" class="notif-panel is-hidden">

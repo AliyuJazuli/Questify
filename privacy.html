@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="robots" content="index, follow">
-  <meta name="description" content="Learn how Questify stores habit, challenge, and progress data, and how browser notifications work.">
+  <meta name="description" content="Learn how Questify stores habit, challenge, and progress data, and how analytics and browser notifications work.">
   <link rel="canonical" href="https://questify-hydev.netlify.app/privacy.html">
   <meta name="theme-color" content="#fff1e6">
   <title>Privacy Policy — Questify</title>
@@ -12,56 +12,61 @@
   <script src="legal-theme.js"></script>
 </head>
 <body>
-  <main class="privacy-main">
+  <main class="privacy-main legal-main">
     <header class="privacy-header">
       <a class="app-header__logo legal-brand" href="./"><img src="logo.svg" alt="" width="32" height="32">Questify</a>
       <a class="btn-secondary btn-sm" href="./">Back to Questify</a>
     </header>
 
-    <article class="card privacy-content">
-      <header>
+    <article class="card privacy-content legal-document">
+      <header class="legal-document__header">
         <p class="dashboard-section__eyebrow">Privacy</p>
-        <h1>Privacy Policy</h1>
-        <p>Version 1.0. This policy explains what Questify stores on your device and how its optional browser notifications work.</p>
+        <h1>Privacy, in plain language</h1>
+        <p>Questify is designed to keep your progress on your device. Here is what the app stores, when outside services are involved, and the choices you control.</p>
       </header>
 
+      <aside class="legal-summary" aria-label="Privacy at a glance">
+        <strong>At a glance</strong>
+        <p>Your habits, challenges, notes, and progress stay in this browser. Google Tag Manager loads only after you accept the policy. Questify does not send your entered content or progress to its servers.</p>
+      </aside>
+
       <section>
-        <h2>Data stored on your device</h2>
-        <p>Questify is a static app with no account or Questify user-data backend. Your profile name, habits, challenges, check-ins, XP, badges, saved Sticky Notes, preferences, and notification history are saved in this browser's local storage. A Lock In note stays with its active session unless you save it to Sticky Notes. The app's offline files are cached by its service worker. Open browser Picture-in-Picture windows are temporary and are not persisted in local storage.</p>
-        <p>This data stays in the browser storage on your device; it is not synchronized to Questify servers. Clearing this browser's site data removes the saved progress and offline cache. If you use multiple browsers or devices, your data does not automatically sync between them.</p>
+        <h2>Your progress stays in this browser</h2>
+        <p>Questify has no account system or user-data backend. Your profile name, habits, challenges, check-ins, XP, badges, saved Sticky Notes, preferences, and notification history are stored in this browser's local storage. A Lock In note remains with its active session unless you save it to Sticky Notes. Open Picture-in-Picture windows are temporary and are not saved as progress.</p>
+        <p>The app's offline files are cached by your browser. Your progress is not synchronized to Questify servers or between your devices. Clearing Questify's site data in this browser removes its saved progress and offline files.</p>
       </section>
 
       <section>
-        <h2>Browser notifications</h2>
+        <h2>Reminders and focus</h2>
         <p>Daily reminders are optional. Questify asks for browser notification permission only after you turn on Daily Reminders in Settings. When permission is granted, Questify may show up to one reminder per day when it checks for overdue or due-today challenges.</p>
-        <p>You can switch reminders off in Questify Settings or revoke the site's permission in your browser or device settings. Quiet focus suppresses new Questify toasts, notification-log entries, and browser reminders during a Lock In session; it cannot recall notifications already delivered. It does not silence other apps or system alerts. Browsers do not provide web apps permission to change system Do Not Disturb/Focus settings.</p>
+        <p>Turn reminders off in Questify Settings or revoke permission in your browser or device settings. Quiet Focus suppresses new Questify toasts, notification-log entries, and browser reminders during a Lock In session; it cannot recall alerts already delivered. It does not silence other apps or system alerts, and a web app cannot change your device's system-wide Do Not Disturb or Focus settings.</p>
       </section>
 
       <section>
-        <h2>Sticky Notes windows</h2>
-        <p>A saved note opened in its own window continues to use the same local storage as Questify. Where supported, a note or Lock In item can also be opened in a browser-controlled Picture-in-Picture window. These floating windows are tied to their opener and may close when it closes; their visibility and minimize behavior depend on the browser and operating system. Floating-window state is temporary and is not saved as user progress.</p>
+        <h2>Floating note and focus windows</h2>
+        <p>A saved note opened in its own window uses the same local storage as Questify. Where supported, notes and Lock In items can also open in browser-controlled Picture-in-Picture windows. These windows are temporary, tied to the window that opened them, and may close with it. Their position, visibility, and minimize behavior depend on your browser and operating system.</p>
       </section>
 
       <section>
-        <h2>Hosting and external resources</h2>
-        <p>The app files are delivered by its hosting provider. Like other websites, the host may process basic connection information needed to serve those files. Questify does not include advertising or analytics trackers.</p>
-        <p>Questify loads its display font from Google Fonts when online. Your browser may contact Google's font service to retrieve it; the app remains usable with system fonts if that service is unavailable. The app itself does not send your habits or progress to Google Fonts.</p>
+        <h2>Hosting, analytics, and fonts</h2>
+        <p>The hosting provider may process basic connection information to deliver the app. After you accept this policy, Questify loads Google Tag Manager (container GTM-PLR36HV7). Google may receive connection details such as your IP address and basic browser or device information. Tags configured in the container may process page or interaction data under their configuration and Google's policies.</p>
+        <p>Questify does not add habit names, challenge text, Sticky Note content, or progress values to analytics events. The container should not be configured to collect entered content or other sensitive information. When online, Questify also loads its display font from Google Fonts; your browser may contact Google's font service. System fonts are used if the service is unavailable.</p>
       </section>
 
       <section>
         <h2>Your choices</h2>
         <ul>
-          <li>Turn daily reminders on or off in Settings and manage notification permission in your browser.</li>
-          <li>Use Reset All Data in Settings to erase Questify progress stored by the app.</li>
-          <li>Clear Questify site data in your browser to remove local storage and offline files.</li>
+          <li>Choose whether to enable reminders and manage their permission in your browser.</li>
+          <li>Review this policy before continuing; Google Tag Manager loads only after you accept it.</li>
+          <li>Use Reset All Data in Settings, or clear Questify site data in your browser, to remove locally stored progress.</li>
         </ul>
       </section>
 
       <section>
-        <h2>Changes to this policy</h2>
-        <p>This page will be updated if Questify's data practices change. The policy on this page describes the current app behavior.</p>
+        <h2>Policy changes</h2>
+        <p>This page describes the app's current data practices and will be updated if they change. Questify may ask you to review and accept the policy again when a change requires it.</p>
       </section>
-      <p class="legal-document-footer">Also see the <a href="terms.html">Terms of Service</a>.</p>
+      <p class="legal-document-footer">Related: <a href="terms.html">Terms of Service</a></p>
     </article>
   </main>
 </body>

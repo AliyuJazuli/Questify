@@ -49,7 +49,7 @@ function syncAppFloatingWidgetNote() {
 // State: single source of truth
 // -------------------------------------
 const STORAGE_KEY = "questify_state";
-const LEGAL_POLICY_VERSION = "1.0";
+const LEGAL_POLICY_VERSION = "1.1";
 const initialUrlParams = new URLSearchParams(window.location.search);
 const isLockInFocusWindow = initialUrlParams.get("focus") === "lockin";
 const stickyNoteWindowId = initialUrlParams.get("note");
@@ -97,7 +97,7 @@ const APP_THEMES = [
   { id: "aurora", name: "Aurora", description: "Soft, airy sea glass", color: "#eaf5f2", swatches: ["#eaf5f2", "#62c7a6", "#176d65"] },
   { id: "forest", name: "Forest", description: "Quiet botanical editorial", color: "#edf4e9", swatches: ["#edf4e9", "#8dbb75", "#3f6b43"] },
   { id: "lavender", name: "Lavender", description: "Dreamy, elegant dusk", color: "#1d1830", swatches: ["#1d1830", "#c4a7ff", "#7251b5"] },
-  { id: "midnight", name: "Midnight", description: "Sharp, focused terminal", color: "#111827", swatches: ["#111827", "#fbbf24", "#9a6f18"] },
+  { id: "midnight", name: "Midnight", description: "Warm ink and quiet amber", color: "#101820", swatches: ["#101820", "#fbbf24", "#9a6f18"] },
 ];
 
 function getDefaultState() {
@@ -123,11 +123,16 @@ function getDefaultState() {
     notifications: [],
     preferences: {
       theme: "sunset",
+    fontFamily: "theme",
+    textSize: "standard",
+    weekStart: "sunday",
       soundEnabled: true,
       hapticsEnabled: true,
       remindersEnabled: false,
+      remindersBackgroundEnabled: false,
       lastReminderDate: null,
       blockNotificationsDuringLockIn: false,
+      allowPastHabitEdits: false,
       floatingWindowsTransparent: false,
       lastLockInDuration: 60,
       lockInNote: "",
@@ -235,8 +240,10 @@ function saveState() {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     window.__questifyState = state;
     lockInStateChannel?.postMessage({ type: "state-updated" });
+    return true;
   } catch (err) {
     console.error("Failed to save state:", err);
+    return false;
   }
 }
 
@@ -267,7 +274,14 @@ function loadState() {
                 id: typeof note.id === "string" ? note.id : generateId(),
                 title: (typeof note.title === "string" ? note.title : "Untitled note").slice(0, 80),
                 content: (typeof note.content === "string" ? note.content : "").slice(0, 2000),
+                contentHtml: typeof note.contentHtml === "string" ? sanitizeStickyNoteHtml(note.contentHtml) : "",
+                screenshotDataUrl: typeof note.screenshotDataUrl === "string" &&
+                  note.screenshotDataUrl.length <= STICKY_NOTE_SCREENSHOT_MAX_LENGTH &&
+                  /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(note.screenshotDataUrl)
+                  ? note.screenshotDataUrl
+                  : "",
                 color: /^#[0-9a-f]{6}$/i.test(note.color || "") ? note.color : "#fff1a8",
+                favorite: Boolean(note.favorite),
                 createdAt: typeof note.createdAt === "string" ? note.createdAt : new Date().toISOString(),
                 updatedAt: typeof note.updatedAt === "string" ? note.updatedAt : new Date().toISOString(),
               }))
@@ -304,6 +318,11 @@ function loadState() {
                   ? [...new Set(habit.xpAwardedDates.filter((date) => /^\d{4}-\d{2}-\d{2}$/.test(date)))]
                   : [],
                 archived: Boolean(habit.archived),
+                templateIds: Array.isArray(habit.templateIds)
+                  ? [...new Set(habit.templateIds.filter((templateId) =>
+                      typeof templateId === "string" && templateId.length <= 60
+                    ))]
+                  : [],
               }))
           : defaultState.habits,
         habitXpLedger: Array.isArray(savedState.habitXpLedger)
@@ -334,6 +353,17 @@ function loadState() {
         preferences: {
           ...defaultState.preferences,
           ...savedState.preferences,
+          fontFamily: ["theme", "system", "rounded", "serif"].includes(savedState.preferences?.fontFamily)
+            ? savedState.preferences.fontFamily
+            : defaultState.preferences.fontFamily,
+          textSize: ["small", "standard", "large"].includes(savedState.preferences?.textSize)
+            ? savedState.preferences.textSize
+            : defaultState.preferences.textSize,
+          weekStart: ["sunday", "monday"].includes(savedState.preferences?.weekStart)
+            ? savedState.preferences.weekStart
+            : defaultState.preferences.weekStart,
+          remindersBackgroundEnabled: Boolean(savedState.preferences?.remindersBackgroundEnabled),
+          allowPastHabitEdits: Boolean(savedState.preferences?.allowPastHabitEdits),
           floatingWindowsTransparent: Boolean(savedState.preferences?.floatingWindowsTransparent),
           navigationMode: ["auto", "sidebar", "bottom"].includes(savedState.preferences?.navigationMode)
             ? savedState.preferences.navigationMode
@@ -357,6 +387,7 @@ function loadState() {
           title: "Lock In note",
           content: legacyNote,
           color: state.preferences.lockInNoteColor,
+          favorite: false,
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
         });
@@ -389,14 +420,15 @@ let isConfirmingLogout = false;
 let tourStep = 0; // current onboarding tour step
 let tourTargetView = "dashboard";
 let isTourActive = false;
-let previouslyOnboarded = false;
 let lockInIntervalId = null; // ticks the active Lock In session's live timer
 let dayDetailDate = null; // "YYYY-MM-DD" of the weekly-view day whose detail modal is open, or null
 let calendarSelectedDate = getTodayDateString();
 let calendarViewMode = "month";
 let habitAnalyticsPeriod = "week";
 let editingHabitId = null;
+let editingChallengeId = null;
 let confirmingHabitDeleteId = null;
+let confirmingChallengeDeleteSeriesId = null;
 let isSidebarCollapsed = false;
 let isMobileNavigationOpen = false;
 let lockInPictureInPictureWindow = null;
@@ -528,7 +560,9 @@ const attachedHandlers = {
 // PWA install state (not persisted - browser/session only)
 // -------------------------------------
 let deferredInstallPrompt = null; // captured "beforeinstallprompt" event, if supported
-let isAppInstalled = false; // set true once "appinstalled" fires
+let isAppInstalled = false;
+let isAppInstallPending = false;
+let isConfirmingAppInstall = false;
 
 // These browser events can fire at any point in the page's life, independent
 // of our app's own init()/auth flow, so they're registered here at top level
@@ -544,7 +578,9 @@ window.addEventListener("beforeinstallprompt", (e) => {
 window.addEventListener("appinstalled", () => {
   deferredInstallPrompt = null;
   isAppInstalled = true;
+  isAppInstallPending = false;
   if (currentView === "settings") renderView();
+  showToast("Questify is installed and ready.", "success");
 });
 
 // -------------------------------------
@@ -566,11 +602,8 @@ function acceptCurrentPolicies() {
     acceptedAt: new Date().toISOString(),
   };
   saveState();
-  if (previouslyOnboarded) {
-    navigateTo("dashboard");
-  } else {
-    navigateTo("login");
-  }
+  loadAnalyticsAfterConsent();
+  navigateTo(isOnboarded() ? "dashboard" : "login");
 }
 
 function logout() {
@@ -591,11 +624,36 @@ function toggleHeaderVisibility() {
 // -------------------------------------
 // Theme
 // -------------------------------------
+const DISPLAY_FONT_STACKS = {
+  system: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+  rounded: '"Trebuchet MS", "Arial Rounded MT Bold", system-ui, sans-serif',
+  serif: 'Georgia, "Times New Roman", serif',
+};
+const TEXT_SIZE_PERCENTAGES = { small: 90, standard: 100, large: 112 };
+
+function applyDisplayPreferences(root = document.documentElement) {
+  const fontStack = DISPLAY_FONT_STACKS[state.preferences.fontFamily];
+  if (fontStack) {
+    root.style.setProperty("--font-family", fontStack);
+    root.style.setProperty("--font-display", fontStack);
+  } else {
+    root.style.removeProperty("--font-family");
+    root.style.removeProperty("--font-display");
+  }
+  const percentage = TEXT_SIZE_PERCENTAGES[state.preferences.textSize] || 100;
+  root.style.fontSize = percentage === 100 ? "" : `${percentage}%`;
+}
+
 function applyTheme() {
   const activeTheme = APP_THEMES.some((theme) => theme.id === state.preferences.theme)
     ? state.preferences.theme
     : "sunset";
   document.documentElement.setAttribute("data-theme", activeTheme);
+  applyDisplayPreferences();
+  if (lockInPictureInPictureWindow && !lockInPictureInPictureWindow.closed) {
+    lockInPictureInPictureWindow.document.documentElement.dataset.theme = activeTheme;
+    applyDisplayPreferences(lockInPictureInPictureWindow.document.documentElement);
+  }
   const themeColorMeta = document.querySelector('meta[name="theme-color"]');
   if (themeColorMeta) {
     themeColorMeta.content = APP_THEMES.find((theme) => theme.id === activeTheme).color;
@@ -621,7 +679,9 @@ function getReminderPermissionMessage() {
     return "Blocked by your browser. Change this site's notification permission in browser settings.";
   }
   if (Notification.permission === "granted") {
-    return "Allowed by your browser. Questify can show one daily reminder while the app checks your challenges.";
+    return state.preferences.remindersBackgroundEnabled
+      ? "Daily reminders are enabled. Background delivery depends on browser support and may not arrive at an exact time."
+      : "Questify can show a daily reminder while open. Install the app for best-effort background delivery on supported browsers.";
   }
   return "Turning this on asks your browser for permission before any reminder is sent.";
 }
@@ -654,19 +714,9 @@ function isRunningStandalone() {
   );
 }
 
-function isIOSDevice() {
-  return /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream;
-}
-
 // -------------------------------------
 // PWA install: Settings section markup
 // -------------------------------------
-// Renders one of three states:
-// 1. Already installed/standalone -> confirmation text, no button
-// 2. Install prompt available (Chromium-based) -> "Install" button
-// 3. iOS Safari (no beforeinstallprompt support) -> manual instructions
-// Anything else (installation genuinely unavailable) -> section is
-// omitted entirely, per "hide the install button when unavailable".
 function renderInstallSection() {
   if (isRunningStandalone() || isAppInstalled) {
     return `
@@ -681,34 +731,38 @@ function renderInstallSection() {
     `;
   }
 
-  if (deferredInstallPrompt) {
+  if (isAppInstallPending) {
     return `
       <div class="settings-section card">
         <div class="settings-row">
           <div>
             <div>Install Questify</div>
-            <div class="text-muted">Add Questify to your home screen for quick access.</div>
-          </div>
-          <button id="install-app-btn" class="btn btn-sm">Install</button>
-        </div>
-      </div>
-    `;
-  }
-
-  if (isIOSDevice()) {
-    return `
-      <div class="settings-section card">
-        <div class="settings-row">
-          <div>
-            <div>Install Questify</div>
-            <div class="text-muted">On iPhone/iPad: tap the Share icon, then "Add to Home Screen".</div>
+            <div class="text-muted">Installation is starting.</div>
           </div>
         </div>
       </div>
     `;
   }
 
-  return "";
+  return `
+    <div class="settings-section card settings-install-card">
+      <div class="settings-row">
+        <div>
+          <div>Install Questify</div>
+          <div class="text-muted">Add the app to this device for quick access.</div>
+        </div>
+        <button id="install-app-btn" class="btn btn-sm">Install app</button>
+      </div>
+      ${isConfirmingAppInstall ? `
+        <div class="confirm-inline settings-install-confirm" role="alertdialog" aria-labelledby="install-app-confirm-title">
+          <strong id="install-app-confirm-title">Install Questify on this device?</strong>
+          <p>Continue to open the installation prompt.</p>
+          <button type="button" class="btn-secondary btn-sm" id="cancel-install-app-btn">Not now</button>
+          <button type="button" class="btn-sm" id="confirm-install-app-btn">Continue</button>
+        </div>
+      ` : ""}
+    </div>
+  `;
 }
 
 // -------------------------------------
@@ -803,15 +857,53 @@ function getDifficultyConfig(difficulty) {
 // Challenge category config
 // -------------------------------------
 const CATEGORY_CONFIG = {
-  general: { label: "General", icon: "📋" },
-  health: { label: "Health", icon: "💪" },
-  work: { label: "Work", icon: "💼" },
-  learning: { label: "Learning", icon: "📚" },
-  personal: { label: "Personal", icon: "🌟" },
-  lockin: { label: "Lock In", icon: "🔒" },
+  general: { label: "General", icon: "note" },
+  health: { label: "Health", icon: "check" },
+  work: { label: "Work", icon: "target" },
+  learning: { label: "Learning", icon: "calendar" },
+  personal: { label: "Personal", icon: "award" },
+  lockin: { label: "Lock In", icon: "lock" },
 };
 
 const HABIT_CATEGORY_IDS = ["general", "health", "work", "learning", "personal"];
+const APP_ICON_IDS = new Set([
+  "note", "check", "target", "calendar", "award", "lock", "home", "user",
+  "settings", "bell", "more", "clock", "repeat", "book", "alert", "camera",
+]);
+
+function renderAppIcon(name, className = "questify-icon") {
+  const icon = APP_ICON_IDS.has(name) ? name : "note";
+  return `<svg class="${className}" aria-hidden="true" focusable="false"><use href="#icon-${icon}"></use></svg>`;
+}
+
+function formatHabitTitleForDisplay(title) {
+  return String(title || "")
+    .replace(/[\u{1F1E6}-\u{1F1FF}\u{1F300}-\u{1FAFF}\u{2300}-\u{23FF}\u{2600}-\u{27BF}\uFE0F\u200D]/gu, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+function renderNotificationIcon(icon) {
+  const legacyIcons = { "⏰": "clock", "🎉": "award", "🏆": "award", "🔔": "bell" };
+  return renderAppIcon(APP_ICON_IDS.has(icon) ? icon : legacyIcons[icon] || "note", "notif-item__icon-svg");
+}
+
+function renderBadgeIcon(badge) {
+  const tier = ["easy", "medium", "hard"].includes(badge?.tier) ? badge.tier : "easy";
+  const badgeLabel = `${badge?.id || ""} ${badge?.name || ""}`.toLowerCase();
+  const iconRules = [
+    [/lock|focus|session/, "lock"],
+    [/streak|week|fortnight|month|year/, "calendar"],
+    [/challenge|goal|plan|quest|explorer|crusher/, "target"],
+    [/loop|recurring|repeat/, "repeat"],
+    [/habit|daily|ritual|rooted|well.?rounded|balance/, "check"],
+    [/archive|tidy|note/, "note"],
+    [/read|study|learn|book|knowledge/, "book"],
+    [/xp|level|elite|master|centurion|titan|immortal|legend|ascend/, "award"],
+  ];
+  const icon = iconRules.find(([pattern]) => pattern.test(badgeLabel))?.[1] || "award";
+  return renderAppIcon(icon, `badge-card__icon-svg badge-card__icon-svg--${tier}`);
+}
 
 function getCategoryConfig(category) {
   return CATEGORY_CONFIG[category] || CATEGORY_CONFIG.general;
@@ -824,7 +916,7 @@ function getHabitCategoryId(category) {
 function renderHabitCategoryTag(category) {
   const categoryId = getHabitCategoryId(category);
   const config = getCategoryConfig(categoryId);
-  return `<span class="category-tag habit-category-tag">${config.icon} ${escapeHTML(config.label)}</span>`;
+  return `<span class="category-tag habit-category-tag">${renderAppIcon(config.icon)} ${escapeHTML(config.label)}</span>`;
 }
 
 // -------------------------------------
@@ -977,6 +1069,7 @@ function addChallenge(
 
   const newChallenge = {
     id: generateId(),
+    recurrenceSeriesId: RECURRENCE_CONFIG[recurrence]?.offsetDays ? generateId() : null,
     title: result.value,
     difficulty: DIFFICULTY_CONFIG[difficulty] ? difficulty : "easy",
     xpValue: config.xpValue,
@@ -1005,6 +1098,7 @@ function spawnNextRecurrence(sourceChallenge) {
 
   const nextChallenge = {
     id: generateId(),
+    recurrenceSeriesId: sourceChallenge.recurrenceSeriesId || null,
     title: sourceChallenge.title,
     difficulty: sourceChallenge.difficulty,
     xpValue: sourceChallenge.xpValue,
@@ -1023,7 +1117,73 @@ function deleteChallenge(id) {
   saveState();
 }
 
-function addHabit(title, description = "", difficulty = "medium", category = "general") {
+function updateChallenge(id, updates, scope = "single") {
+  const challenge = state.challenges.find((item) => item.id === id && !item.isLockIn);
+  if (!challenge || challenge.completed || challenge.archived) {
+    return { ok: false, error: "This challenge can no longer be edited." };
+  }
+
+  const titleResult = validateText(updates.title, {
+    ...VALIDATION_RULES.challengeTitle,
+    fieldName: "Challenge title",
+  });
+  if (!titleResult.isValid) return { ok: false, error: titleResult.errorMessage };
+  if (!DIFFICULTY_CONFIG[updates.difficulty]) {
+    return { ok: false, error: "Choose a valid difficulty." };
+  }
+  if (!CATEGORY_CONFIG[updates.category] || updates.category === "lockin") {
+    return { ok: false, error: "Choose a valid category." };
+  }
+  if (!RECURRENCE_CONFIG[updates.recurrence]) {
+    return { ok: false, error: "Choose a valid repeat schedule." };
+  }
+  if (!isValidDateString(updates.scheduledDate)) {
+    return { ok: false, error: "Choose a valid due date." };
+  }
+
+  const originalDate = getChallengeScheduledDate(challenge);
+  const seriesId = updates.recurrence === "none"
+    ? null
+    : challenge.recurrenceSeriesId || generateId();
+  const targets = scope === "series" && challenge.recurrenceSeriesId
+    ? state.challenges.filter((item) =>
+        item.recurrenceSeriesId === challenge.recurrenceSeriesId &&
+        !item.completed &&
+        getChallengeScheduledDate(item) >= originalDate
+      )
+    : [challenge];
+
+  targets.forEach((item) => {
+    item.title = titleResult.value;
+    item.difficulty = updates.difficulty;
+    item.xpValue = getDifficultyConfig(updates.difficulty).xpValue;
+    item.category = updates.category;
+    item.recurrence = updates.recurrence;
+    item.recurrenceSeriesId = seriesId;
+    if (item.id === id) item.scheduledDate = updates.scheduledDate;
+  });
+
+  saveState();
+  return { ok: true, updatedCount: targets.length };
+}
+
+function deleteChallengeSeries(id) {
+  const challenge = state.challenges.find((item) => item.id === id);
+  if (!challenge || !challenge.recurrence || challenge.recurrence === "none") return false;
+  const seriesId = challenge.recurrenceSeriesId;
+  state.challenges = state.challenges.filter((item) => {
+    if (item.isLockIn || item.recurrence !== challenge.recurrence) return true;
+    if (seriesId) return item.recurrenceSeriesId !== seriesId;
+    if (item.recurrenceSeriesId) return true;
+    return item.title !== challenge.title ||
+      item.difficulty !== challenge.difficulty ||
+      (item.category || "general") !== (challenge.category || "general");
+  });
+  saveState();
+  return true;
+}
+
+function addHabit(title, description = "", difficulty = "medium", category = "general", templateId = null) {
   const result = validateText(title, {
     ...VALIDATION_RULES.challengeTitle,
     fieldName: "Habit name",
@@ -1045,6 +1205,7 @@ function addHabit(title, description = "", difficulty = "medium", category = "ge
     completedDates: [],
     xpAwardedDates: [],
     archived: false,
+    templateIds: templateId ? [templateId] : [],
   });
   saveState();
   return { ok: true };
@@ -1093,12 +1254,29 @@ function toggleHabitCompletion(id, dateStr = getTodayDateString()) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr) || dateStr > getTodayDateString()) {
     return false;
   }
-
   const habit = state.habits.find((item) => item.id === id && !item.archived);
   if (!habit) return false;
+  if (dateStr < getTodayDateString() && !state.preferences.allowPastHabitEdits) {
+    showToast(
+      "Turn on Edit past habits to record a check-in for an earlier date, even before this habit was added.",
+      "info",
+      {
+        label: "Go to Settings",
+        onClick: openPastHabitSettings,
+      }
+    );
+    return false;
+  }
+  const createdDate = habit.createdDate || (habit.createdAt || "").slice(0, 10);
+  if (createdDate && dateStr < createdDate &&
+      !(dateStr < getTodayDateString() && state.preferences.allowPastHabitEdits)) {
+    showToast("This habit did not exist on that date.", "info");
+    return false;
+  }
 
   habit.completedDates = Array.isArray(habit.completedDates) ? habit.completedDates : [];
   habit.xpAwardedDates = Array.isArray(habit.xpAwardedDates) ? habit.xpAwardedDates : [];
+  let xpAwarded = 0;
 
   const completionIndex = habit.completedDates.indexOf(dateStr);
   if (completionIndex >= 0) {
@@ -1121,11 +1299,23 @@ function toggleHabitCompletion(id, dateStr = getTodayDateString()) {
         amount: reward,
       });
       awardXp(reward, { skipSave: true });
+      xpAwarded = reward;
     }
   }
   if (dateStr === getTodayDateString()) updateStreak();
   checkBadges({ skipSave: true });
   saveState();
+  const activeHabits = getActiveHabits();
+  const routineComplete = dateStr === getTodayDateString() &&
+    activeHabits.length > 0 &&
+    activeHabits.every((item) => item.completedDates.includes(dateStr));
+  const xpMessage = xpAwarded ? ` · +${xpAwarded} XP` : "";
+  showToast(
+    routineComplete
+      ? `Daily routine complete! All ${activeHabits.length} habits checked in${xpMessage}.`
+      : `Habit checked in: ${habit.title}${xpMessage}.`,
+    "success"
+  );
   triggerCompletionFeedback();
   return true;
 }
@@ -1139,6 +1329,22 @@ function archiveHabit(id) {
 
 function getActiveHabits(s = state) {
   return (s.habits || []).filter((habit) => !habit.archived);
+}
+
+function reorderHabits(sourceId, targetId, placement = "before") {
+  const active = getActiveHabits();
+  const sourceIndex = active.findIndex((habit) => habit.id === sourceId);
+  const targetIndex = active.findIndex((habit) => habit.id === targetId);
+  if (sourceIndex < 0 || targetIndex < 0 || sourceIndex === targetIndex) return false;
+  const [moved] = active.splice(sourceIndex, 1);
+  const remainingTargetIndex = active.findIndex((habit) => habit.id === targetId);
+  active.splice(remainingTargetIndex + (placement === "after" ? 1 : 0), 0, moved);
+  let activeIndex = 0;
+  state.habits = state.habits.map((habit) =>
+    habit.archived ? habit : active[activeIndex++]
+  );
+  saveState();
+  return true;
 }
 
 function getHabitCompletionsForDate(dateStr, s = state, includeArchived = false) {
@@ -1184,6 +1390,20 @@ function getTotalHabitCompletions(s = state) {
   );
 }
 
+function getTotalWins(s = state) {
+  return getCompletedChallenges(s).length + getTotalHabitCompletions(s);
+}
+
+function shouldShowFirstRunGuidance(s = state) {
+  return !s.user.hasSeenTour &&
+    !s.user.hasCompletedTour &&
+    !s.user.hasSeenFirstStepWelcome &&
+    !(s.challenges || []).length &&
+    !(s.habits || []).length &&
+    !(s.notes || []).length &&
+    getTotalWins(s) === 0;
+}
+
 function addDaysToDateString(dateStr, offset) {
   const date = new Date(`${dateStr}T00:00:00`);
   date.setDate(date.getDate() + offset);
@@ -1218,8 +1438,7 @@ function getHabitCompletionRate(habits, startDate, endDate) {
   if (effectiveEnd < startDate) return { expected, completed, percent: 0 };
 
   habits.forEach((habit) => {
-    const firstEligibleDate = habit.createdDate || (habit.createdAt || "").slice(0, 10) || startDate;
-    let cursor = firstEligibleDate > startDate ? firstEligibleDate : startDate;
+    let cursor = getHabitFirstEligibleDate(habit, startDate);
     while (cursor <= effectiveEnd) {
       expected += 1;
       if (Array.isArray(habit.completedDates) && habit.completedDates.includes(cursor)) completed += 1;
@@ -1229,47 +1448,73 @@ function getHabitCompletionRate(habits, startDate, endDate) {
   return { expected, completed, percent: expected ? Math.round((completed / expected) * 100) : 0 };
 }
 
-function getFixedHabitPeriodCompletionRate(habits, startDate, endDate) {
-  let periodDays = 0;
-  for (let cursor = startDate; cursor <= endDate; cursor = addDaysToDateString(cursor, 1)) {
-    periodDays += 1;
-  }
+function getFixedHabitPeriodCompletionRate(habits, startDate, endDate, includeFutureDates = false) {
+  const effectiveEnd = includeFutureDates || endDate <= getTodayDateString()
+    ? endDate
+    : getTodayDateString();
+  if (effectiveEnd < startDate) return { expected: 0, completed: 0, percent: 0 };
 
-  const expected = habits.length * periodDays;
+  let expected = 0;
   let completed = 0;
-  const completedThrough = endDate > getTodayDateString() ? getTodayDateString() : endDate;
-  if (completedThrough >= startDate) {
-    habits.forEach((habit) => {
-      for (let cursor = startDate; cursor <= completedThrough; cursor = addDaysToDateString(cursor, 1)) {
-        if (Array.isArray(habit.completedDates) && habit.completedDates.includes(cursor)) completed += 1;
-      }
-    });
-  }
+  habits.forEach((habit) => {
+    const firstDate = getHabitFirstEligibleDate(habit, startDate);
+    for (let cursor = firstDate; cursor <= effectiveEnd; cursor = addDaysToDateString(cursor, 1)) {
+      expected += 1;
+      if (Array.isArray(habit.completedDates) && habit.completedDates.includes(cursor)) completed += 1;
+    }
+  });
 
   return { expected, completed, percent: expected ? Math.round((completed / expected) * 100) : 0 };
 }
 
-function getHabitAnalytics(period = "week") {
+function getHabitFirstEligibleDate(habit, periodStartDate) {
+  if (state.preferences.allowPastHabitEdits) return periodStartDate;
+  const createdDate = habit.createdDate || (habit.createdAt || "").slice(0, 10);
+  return createdDate > periodStartDate ? createdDate : periodStartDate;
+}
+
+function isHabitEligibleOnDate(habit, dateStr) {
+  const createdDate = habit.createdDate || (habit.createdAt || "").slice(0, 10);
+  return !createdDate || createdDate <= dateStr ||
+    (state.preferences.allowPastHabitEdits && dateStr < getTodayDateString());
+}
+
+function getWeekStartDay() {
+  return state.preferences.weekStart === "monday" ? 1 : 0;
+}
+
+function getWeekOffset(date) {
+  return (date.getDay() - getWeekStartDay() + 7) % 7;
+}
+
+function getHabitAnalytics(period = "week", referenceDate = new Date(`${getTodayDateString()}T00:00:00`)) {
   const today = getTodayDateString();
   const activeHabits = getActiveHabits();
-  const todayDate = new Date(`${today}T00:00:00`);
-  let startDate = today;
-  let endDate = today;
+  const selectedDate = formatLocalDateString(referenceDate);
+  const selectedDateObject = new Date(`${selectedDate}T00:00:00`);
+  const selectedYear = selectedDateObject.getFullYear();
+  const selectedMonth = selectedDateObject.getMonth();
+  let startDate = selectedDate;
+  let endDate = selectedDate;
 
   if (period === "week") {
-    startDate = addDaysToDateString(today, -todayDate.getDay());
+    startDate = addDaysToDateString(selectedDate, -getWeekOffset(selectedDateObject));
     endDate = addDaysToDateString(startDate, 6);
   } else if (period === "month") {
-    startDate = `${today.slice(0, 8)}01`;
-    endDate = `${today.slice(0, 7)}-${String(new Date(todayDate.getFullYear(), todayDate.getMonth() + 1, 0).getDate()).padStart(2, "0")}`;
+    startDate = `${selectedDate.slice(0, 8)}01`;
+    endDate = `${selectedDate.slice(0, 7)}-${String(new Date(selectedYear, selectedMonth + 1, 0).getDate()).padStart(2, "0")}`;
   } else if (period === "year") {
-    startDate = `${todayDate.getFullYear()}-01-01`;
-    endDate = `${todayDate.getFullYear()}-12-31`;
+    startDate = `${selectedYear}-01-01`;
+    endDate = `${selectedYear}-12-31`;
   }
 
-  const rate = period === "day"
-    ? getHabitCompletionRate(activeHabits, startDate, endDate)
-    : getFixedHabitPeriodCompletionRate(activeHabits, startDate, endDate);
+  const effectiveEndDate = endDate > today ? today : endDate;
+  const periodHasStarted = startDate <= today;
+  const rate = !periodHasStarted
+    ? { expected: 0, completed: 0, percent: 0 }
+    : period === "day"
+    ? getHabitCompletionRate(activeHabits, startDate, effectiveEndDate)
+    : getFixedHabitPeriodCompletionRate(activeHabits, startDate, endDate, period === "week");
   if (period === "year" && rate.expected > 0) {
     const annualPercent = (rate.completed / rate.expected) * 100;
     rate.percent = annualPercent > 0 && annualPercent < 1
@@ -1277,20 +1522,21 @@ function getHabitAnalytics(period = "week") {
       : Math.round(annualPercent);
   }
   const completedHabits = activeHabits.filter((habit) =>
-    (habit.completedDates || []).some((date) => date >= startDate && date <= today)
+    (habit.completedDates || []).some((date) => date >= startDate && date <= effectiveEndDate)
   );
   const missedHabits = activeHabits.filter((habit) => {
-    const firstEligibleDate = habit.createdDate || (habit.createdAt || "").slice(0, 10) || startDate;
-    const from = firstEligibleDate > startDate ? firstEligibleDate : startDate;
-    for (let cursor = from; cursor <= today; cursor = addDaysToDateString(cursor, 1)) {
+    const from = getHabitFirstEligibleDate(habit, startDate);
+    for (let cursor = from; cursor <= effectiveEndDate; cursor = addDaysToDateString(cursor, 1)) {
       if (!(habit.completedDates || []).includes(cursor)) return true;
     }
     return false;
   });
   const consistency = activeHabits.map((habit) => {
-    const habitRate = period === "day"
-      ? getHabitCompletionRate([habit], startDate, endDate)
-      : getFixedHabitPeriodCompletionRate([habit], startDate, endDate);
+    const habitRate = !periodHasStarted
+      ? { expected: 0, completed: 0, percent: 0 }
+      : period === "day"
+      ? getHabitCompletionRate([habit], startDate, effectiveEndDate)
+      : getFixedHabitPeriodCompletionRate([habit], startDate, endDate, period === "week");
     return { habit, ...habitRate, ...getHabitStreakStats(habit, today) };
   }).sort((a, b) => b.percent - a.percent || b.current - a.current);
 
@@ -1299,15 +1545,15 @@ function getHabitAnalytics(period = "week") {
     : period === "week"
     ? 7
     : period === "month"
-    ? new Date(todayDate.getFullYear(), todayDate.getMonth() + 1, 0).getDate()
+    ? new Date(selectedYear, selectedMonth + 1, 0).getDate()
     : 0;
-  const pointsStartDate = period === "week" ? addDaysToDateString(today, -6) : startDate;
+  const pointsStartDate = startDate;
   const dailyPoints = Array.from({ length: pointCount }, (_, index) => {
     const date = period === "day"
-      ? today
+      ? selectedDate
       : addDaysToDateString(pointsStartDate, index);
     const dayRate = date > today
-      ? { expected: activeHabits.length, completed: 0, percent: 0 }
+      ? { expected: 0, completed: 0, percent: 0 }
       : getFixedHabitPeriodCompletionRate(activeHabits, date, date);
     const dayDate = new Date(`${date}T00:00:00`);
     return {
@@ -1333,9 +1579,9 @@ function getHabitAnalytics(period = "week") {
   });
   const yearlyMonths = period === "year"
     ? Array.from({ length: 12 }, (_, monthIndex) => {
-        const monthStartDate = new Date(todayDate.getFullYear(), monthIndex, 1);
-        const monthStart = `${todayDate.getFullYear()}-${String(monthIndex + 1).padStart(2, "0")}-01`;
-        const monthEnd = `${todayDate.getFullYear()}-${String(monthIndex + 1).padStart(2, "0")}-${String(new Date(todayDate.getFullYear(), monthIndex + 1, 0).getDate()).padStart(2, "0")}`;
+        const monthStartDate = new Date(selectedYear, monthIndex, 1);
+        const monthStart = `${selectedYear}-${String(monthIndex + 1).padStart(2, "0")}-01`;
+        const monthEnd = `${selectedYear}-${String(monthIndex + 1).padStart(2, "0")}-${String(new Date(selectedYear, monthIndex + 1, 0).getDate()).padStart(2, "0")}`;
         const isFuture = monthStart > today;
         const monthRate = isFuture
           ? { expected: 0, completed: 0, percent: 0 }
@@ -1343,27 +1589,40 @@ function getHabitAnalytics(period = "week") {
         return {
           label: new Intl.DateTimeFormat(undefined, { month: "long" }).format(monthStartDate),
           shortLabel: new Intl.DateTimeFormat(undefined, { month: "short" }).format(monthStartDate),
+          dateKey: monthStart.slice(0, 7),
           percent: isFuture || !monthRate.expected ? null : monthRate.percent,
-          isCurrent: monthStart.slice(0, 7) === today.slice(0, 7),
+          isCurrent: monthStart.slice(0, 7) === selectedDate.slice(0, 7),
           isFuture,
         };
       })
     : [];
 
-  const todayCompleted = getHabitCompletionsForDate(today);
-  const currentMonthStart = `${today.slice(0, 8)}01`;
-  const currentMonthRate = getFixedHabitPeriodCompletionRate(activeHabits, currentMonthStart, today);
-  const priorMonthStart = `${new Date(todayDate.getFullYear(), todayDate.getMonth() - 1, 1).getFullYear()}-${String(new Date(todayDate.getFullYear(), todayDate.getMonth() - 1, 1).getMonth() + 1).padStart(2, "0")}-01`;
-  const priorMonthEndDay = Math.min(todayDate.getDate(), new Date(todayDate.getFullYear(), todayDate.getMonth(), 0).getDate());
-  const priorMonthEnd = `${priorMonthStart.slice(0, 7)}-${String(priorMonthEndDay).padStart(2, "0")}`;
-  const priorMonthRate = getFixedHabitPeriodCompletionRate(activeHabits, priorMonthStart, priorMonthEnd);
+  const selectedDayHabits = activeHabits.filter((habit) => isHabitEligibleOnDate(habit, selectedDate));
+  const selectedDayCompleted = selectedDayHabits.filter((habit) =>
+    (habit.completedDates || []).includes(selectedDate)
+  );
+  const selectedMonthEnd = `${selectedDate.slice(0, 7)}-${String(new Date(selectedYear, selectedMonth + 1, 0).getDate()).padStart(2, "0")}`;
+  const selectedMonthThrough = selectedMonthEnd > today ? today : selectedMonthEnd;
+  const selectedMonthRate = startDate.slice(0, 7) > today.slice(0, 7)
+    ? { expected: 0, completed: 0, percent: 0 }
+    : getFixedHabitPeriodCompletionRate(activeHabits, `${selectedDate.slice(0, 7)}-01`, selectedMonthThrough);
+  const previousMonthDate = new Date(selectedYear, selectedMonth - 1, 1);
+  const previousMonthStart = `${previousMonthDate.getFullYear()}-${String(previousMonthDate.getMonth() + 1).padStart(2, "0")}-01`;
+  const previousMonthEndDay = Math.min(
+    new Date(selectedMonthThrough > today ? today : selectedMonthThrough).getDate(),
+    new Date(previousMonthDate.getFullYear(), previousMonthDate.getMonth() + 1, 0).getDate()
+  );
+  const previousMonthEnd = `${previousMonthStart.slice(0, 7)}-${String(previousMonthEndDay).padStart(2, "0")}`;
+  const previousMonthRate = previousMonthStart > today
+    ? { expected: 0, completed: 0, percent: 0 }
+    : getFixedHabitPeriodCompletionRate(activeHabits, previousMonthStart, previousMonthEnd);
   const overallStreak = getOverallHabitStreakStats(state, today);
   let bestPerformingDay = null;
   if (period === "month") {
     const weekdayTotals = Array.from({ length: 7 }, (_, weekday) => {
       let completed = 0;
       let expected = 0;
-      for (let cursor = startDate; cursor <= today; cursor = addDaysToDateString(cursor, 1)) {
+      for (let cursor = startDate; cursor <= effectiveEndDate; cursor = addDaysToDateString(cursor, 1)) {
         if (new Date(`${cursor}T00:00:00`).getDay() !== weekday) continue;
         const dayRate = getFixedHabitPeriodCompletionRate(activeHabits, cursor, cursor);
         completed += dayRate.completed;
@@ -1380,7 +1639,7 @@ function getHabitAnalytics(period = "week") {
   return {
     period,
     startDate,
-    endDate: endDate > today ? today : endDate,
+    endDate: period === "week" ? endDate : effectiveEndDate,
     percent: rate.percent,
     completed: rate.completed,
     expected: rate.expected,
@@ -1388,16 +1647,17 @@ function getHabitAnalytics(period = "week") {
     activeCount: activeHabits.length,
     totalCount: (state.habits || []).length,
     completedHabitCount: completedHabits.length,
-    todayCompleted: todayCompleted.length,
-    todayRemaining: Math.max(0, activeHabits.length - todayCompleted.length),
+    todayCompleted: selectedDayCompleted.length,
+    todayRemaining: Math.max(0, selectedDayHabits.length - selectedDayCompleted.length),
+    selectedDayHabitCount: selectedDayHabits.length,
     currentStreak: overallStreak.current,
     bestStreak: overallStreak.longest,
     dailyPoints,
     yearlyMonths,
     consistentHabits: consistency.slice(0, 3),
     missedHabits,
-    monthlyDelta: priorMonthRate.expected
-      ? currentMonthRate.percent - priorMonthRate.percent
+    monthlyDelta: previousMonthRate.expected && selectedMonthRate.expected
+      ? selectedMonthRate.percent - previousMonthRate.percent
       : null,
     bestPerformingDay,
   };
@@ -1520,11 +1780,123 @@ function computeLockInXp(targetMinutes, actualMinutes, difficulty) {
 // add the time since the current segment's startedAt.
 function getLockInElapsedSeconds(challenge) {
   const accumulated = challenge.accumulatedSeconds || 0;
-  if (challenge.isPaused) return accumulated;
+  if (challenge.isPaused || challenge.isOnBreak) return accumulated;
   return accumulated + Math.floor((Date.now() - new Date(challenge.startedAt).getTime()) / 1000);
 }
 
-function startLockIn(title, targetMinutes, difficulty = "medium", quietFocusEnabled = state.preferences.blockNotificationsDuringLockIn) {
+function getLockInBreakElapsedSeconds(challenge) {
+  const accumulated = challenge.breakAccumulatedSeconds || 0;
+  if (challenge.isPaused || !challenge.breakStartedAt) return accumulated;
+  return accumulated + Math.floor((Date.now() - new Date(challenge.breakStartedAt).getTime()) / 1000);
+}
+
+function getDefaultLockInBreakSchedule(targetMinutes) {
+  const midpoint = Math.floor(targetMinutes / 2);
+  return targetMinutes > 1 && midpoint < targetMinutes
+    ? [{ atMinutes: midpoint, durationMinutes: 5 }]
+    : [];
+}
+
+function getMaximumLockInBreaks(targetMinutes) {
+  return targetMinutes >= 60 ? 3 : 1;
+}
+
+function normalizeLockInBreakSchedule(schedule, targetMinutes) {
+  if (!Array.isArray(schedule) || schedule.length > getMaximumLockInBreaks(targetMinutes)) return null;
+  const normalized = schedule.map((item) => ({
+    atMinutes: Number(item?.atMinutes),
+    durationMinutes: Number(item?.durationMinutes),
+  }));
+  if (normalized.some(({ atMinutes, durationMinutes }) =>
+    !Number.isInteger(atMinutes) ||
+    atMinutes < 1 ||
+    atMinutes >= targetMinutes ||
+    !Number.isInteger(durationMinutes) ||
+    durationMinutes < 1 ||
+    durationMinutes > 60
+  )) return null;
+  if (new Set(normalized.map((item) => item.atMinutes)).size !== normalized.length) return null;
+  return normalized.sort((a, b) => a.atMinutes - b.atMinutes);
+}
+
+function getNextScheduledLockInBreak(challenge) {
+  if (Array.isArray(challenge.breakSchedule)) {
+    const nextBreak = challenge.breakSchedule[Number(challenge.breaksTaken) || 0];
+    return nextBreak
+      ? { ...nextBreak, atSeconds: nextBreak.atMinutes * 60 }
+      : null;
+  }
+  if (!challenge.breaksEnabled) return null;
+  return {
+    atSeconds: Number(challenge.nextBreakAtSeconds) || 25 * 60,
+    durationMinutes: Number(challenge.breakDurationMinutes) || 5,
+  };
+}
+
+function getLockInBreakScheduleSummary(schedule) {
+  if (!schedule.length) return "No breaks planned";
+  const count = schedule.length;
+  const times = schedule.map((item) => `${item.atMinutes} min`).join(", ");
+  return `${count} ${count === 1 ? "break" : "breaks"} · ${times}`;
+}
+
+function renderLockInBreakScheduleRows(schedule, targetMinutes) {
+  return schedule.map((item, index) => `
+    <div class="lockin-break-row" data-break-index="${index}">
+      <label for="lockin-break-at-${index}">
+        <span class="lockin-break-row__label">Break ${index + 1} · starts at</span>
+        <span class="lockin-break-row__input">
+          <input id="lockin-break-at-${index}" type="number" min="1" max="${Math.max(1, targetMinutes - 1)}" step="1" value="${item.atMinutes}" data-break-at aria-label="Break ${index + 1} start time in minutes">
+          <span>min</span>
+        </span>
+      </label>
+      <label for="lockin-break-duration-${index}">
+        <span class="lockin-break-row__label">Rest for</span>
+        <span class="lockin-break-row__input">
+          <input id="lockin-break-duration-${index}" type="number" min="1" max="60" step="1" value="${item.durationMinutes}" data-break-duration aria-label="Break ${index + 1} duration in minutes">
+          <span>min</span>
+        </span>
+      </label>
+      <button type="button" class="btn-secondary btn-sm lockin-break-row__remove" data-remove-lockin-break="${index}" aria-label="Remove break ${index + 1}">Remove</button>
+    </div>
+  `).join("");
+}
+
+function renderLockInBreakSettings(targetMinutes) {
+  const schedule = getDefaultLockInBreakSchedule(targetMinutes);
+  const maximumBreaks = getMaximumLockInBreaks(targetMinutes);
+  return `
+    <details class="lockin-break-settings" id="lockin-break-settings">
+      <summary>
+        <span class="lockin-break-settings__heading">
+          <strong>Break plan</strong>
+          <span id="lockin-break-summary">${getLockInBreakScheduleSummary(schedule)}</span>
+        </span>
+        <span class="lockin-break-settings__toggle">
+          <span>Set breaks</span>
+          <span class="lockin-break-settings__chevron" aria-hidden="true">⌄</span>
+        </span>
+      </summary>
+      <div class="lockin-break-settings__content">
+        ${shouldShowFirstRunGuidance()
+          ? `<p class="lockin-break-settings__hint">Your first break starts halfway through. Set the timing and length that work for you.</p>`
+          : ""}
+        <div class="lockin-break-schedule" id="lockin-break-schedule-rows">
+          ${renderLockInBreakScheduleRows(schedule, targetMinutes)}
+        </div>
+        <p class="lockin-break-error" id="lockin-break-error" role="alert" aria-live="polite"></p>
+        <div class="lockin-break-settings__footer">
+          <button type="button" class="btn-secondary lockin-break-add" id="lockin-break-add" ${targetMinutes < 2 ? "disabled" : ""}>
+            <span aria-hidden="true">+</span> ${schedule.length ? "Add another break" : "Add a break"}
+          </button>
+          <small>${targetMinutes >= 60 ? `Up to ${maximumBreaks} breaks for this session.` : "One break is available for sessions under 60 minutes."}</small>
+        </div>
+      </div>
+    </details>
+  `;
+}
+
+function startLockIn(title, targetMinutes, difficulty = "medium", quietFocusEnabled = state.preferences.blockNotificationsDuringLockIn, breakSchedule = []) {
   const result = validateText(title, {
     ...VALIDATION_RULES.challengeTitle,
     fieldName: "Session title",
@@ -1541,6 +1913,10 @@ function startLockIn(title, targetMinutes, difficulty = "medium", quietFocusEnab
   const minutes = Math.min(240, Math.max(1, parseInt(targetMinutes, 10) || 0));
   if (!minutes) {
     return { ok: false, error: "Enter a valid number of minutes." };
+  }
+  const normalizedBreakSchedule = normalizeLockInBreakSchedule(breakSchedule, minutes);
+  if (!normalizedBreakSchedule) {
+    return { ok: false, error: "Set distinct break times before the session and choose a break length from 1 to 60 minutes." };
   }
 
   const finalDifficulty = DIFFICULTY_CONFIG[difficulty] ? difficulty : "medium";
@@ -1563,6 +1939,16 @@ function startLockIn(title, targetMinutes, difficulty = "medium", quietFocusEnab
     startedAt: new Date().toISOString(),
     accumulatedSeconds: 0,
     isPaused: false,
+    breaksEnabled: normalizedBreakSchedule.length > 0,
+    breakSchedule: normalizedBreakSchedule,
+    breakEveryMinutes: 25,
+    nextBreakAtSeconds: normalizedBreakSchedule[0] ? normalizedBreakSchedule[0].atMinutes * 60 : 0,
+    breaksTaken: 0,
+    isOnBreak: false,
+    breakIsScheduled: false,
+    breakStartedAt: null,
+    breakAccumulatedSeconds: 0,
+    breakDurationMinutes: 5,
     wasInterrupted: false,
     notifiedAtTarget: false,
     actualMinutes: null,
@@ -1578,7 +1964,12 @@ function startLockIn(title, targetMinutes, difficulty = "medium", quietFocusEnab
 function pauseLockIn(id) {
   const challenge = state.challenges.find((c) => c.id === id);
   if (!challenge || !isRunningLockIn(challenge) || challenge.isPaused) return;
-  challenge.accumulatedSeconds = getLockInElapsedSeconds(challenge);
+  if (challenge.isOnBreak) {
+    challenge.breakAccumulatedSeconds = getLockInBreakElapsedSeconds(challenge);
+    challenge.breakStartedAt = null;
+  } else {
+    challenge.accumulatedSeconds = getLockInElapsedSeconds(challenge);
+  }
   challenge.isPaused = true;
   saveState();
 }
@@ -1586,10 +1977,60 @@ function pauseLockIn(id) {
 function resumeLockIn(id) {
   const challenge = state.challenges.find((c) => c.id === id);
   if (!challenge || !isRunningLockIn(challenge) || !challenge.isPaused) return;
-  challenge.startedAt = new Date().toISOString();
+  if (challenge.isOnBreak) challenge.breakStartedAt = new Date().toISOString();
+  else challenge.startedAt = new Date().toISOString();
   challenge.isPaused = false;
   challenge.wasInterrupted = false;
   saveState();
+}
+
+function startLockInBreak(id, scheduled = false) {
+  const challenge = state.challenges.find((item) => item.id === id);
+  if (!challenge || !isRunningLockIn(challenge) || challenge.isPaused || challenge.isOnBreak) return false;
+  const scheduledBreak = scheduled ? getNextScheduledLockInBreak(challenge) : null;
+  if (scheduled && !scheduledBreak) return false;
+  challenge.accumulatedSeconds = getLockInElapsedSeconds(challenge);
+  challenge.isOnBreak = true;
+  challenge.isPaused = false;
+  challenge.breakIsScheduled = Boolean(scheduledBreak);
+  challenge.breakDurationMinutes = scheduledBreak
+    ? scheduledBreak.durationMinutes
+    : 5;
+  challenge.breakStartedAt = new Date().toISOString();
+  challenge.breakAccumulatedSeconds = 0;
+  challenge.wasInterrupted = false;
+  if (challenge.breaksEnabled && !Array.isArray(challenge.breakSchedule)) {
+    challenge.nextBreakAtSeconds =
+      challenge.accumulatedSeconds + (Number(challenge.breakEveryMinutes) || 25) * 60;
+  }
+  saveState();
+  return true;
+}
+
+function finishLockInBreak(id) {
+  const challenge = state.challenges.find((item) => item.id === id);
+  if (!challenge || !isRunningLockIn(challenge) || !challenge.isOnBreak) return false;
+  challenge.isOnBreak = false;
+  challenge.isPaused = false;
+  challenge.breakStartedAt = null;
+  challenge.breakAccumulatedSeconds = 0;
+  challenge.startedAt = new Date().toISOString();
+  challenge.wasInterrupted = false;
+  const hasExplicitSchedule = Array.isArray(challenge.breakSchedule);
+  if (challenge.breakIsScheduled || (!hasExplicitSchedule && challenge.breaksEnabled)) {
+    challenge.breaksTaken = (challenge.breaksTaken || 0) + 1;
+  }
+  challenge.breakIsScheduled = false;
+  if (hasExplicitSchedule) {
+    const nextBreak = getNextScheduledLockInBreak(challenge);
+    challenge.nextBreakAtSeconds = nextBreak ? nextBreak.atSeconds : 0;
+  } else if (challenge.breaksEnabled) {
+    challenge.nextBreakAtSeconds =
+      challenge.accumulatedSeconds + (Number(challenge.breakEveryMinutes) || 25) * 60;
+  }
+  saveState();
+  renderView();
+  return true;
 }
 
 function addLockInTime(id, extraMinutes) {
@@ -1646,6 +2087,14 @@ function setBlockNotificationsDuringLockIn(enabled) {
   saveState();
 }
 
+function updateLockInClockDial(dial, progressPercent) {
+  const activeTickCount = Math.ceil(24 * Math.min(100, Math.max(0, progressPercent)) / 100);
+  dial.querySelectorAll("[data-lockin-clock-tick]").forEach((tick, index) => {
+    tick.classList.toggle("is-active", index < activeTickCount);
+  });
+  dial.setAttribute("aria-valuenow", String(Math.round(progressPercent)));
+}
+
 // Updates the live timer DOM directly (rather than a full renderView())
 // so the countdown can tick every second without disrupting focus/typing
 // elsewhere on the page. Self-stops once there's no active session or
@@ -1653,9 +2102,12 @@ function setBlockNotificationsDuringLockIn(enabled) {
 function updateLockInTimerDisplay() {
   const active = getActiveLockIn();
   const timeEl = document.getElementById("lockin-timer");
+  const timeUnitEl = document.querySelector(".lockin-timer__unit");
   const statusEl = document.getElementById("lockin-status");
   const progressEl = document.getElementById("lockin-progress-fill");
+  const xpEl = document.getElementById("lockin-xp-preview");
   const pauseBtn = document.getElementById("lockin-pause-btn");
+  const usesMinuteDial = Boolean(document.querySelector(".lockin-focus-clock__dial"));
 
   if (!active) {
     stopLockInTicker();
@@ -1668,32 +2120,86 @@ function updateLockInTimerDisplay() {
   const targetSec = active.targetMinutes * 60;
   const overBy = elapsedSec - targetSec;
   const remainingSec = Math.max(0, targetSec - elapsedSec);
+  const nextScheduledBreak = getNextScheduledLockInBreak(active);
   if (
     !active.isPaused &&
-    remainingSec === 0 &&
-    isPictureInPictureItemPinned({ kind: "timer", id: active.id })
+    !active.isOnBreak &&
+    nextScheduledBreak &&
+    elapsedSec >= nextScheduledBreak.atSeconds &&
+    elapsedSec < targetSec
   ) {
-    finishLockIn(active.id);
+    startLockInBreak(active.id, true);
     renderView();
     return;
   }
-  const circumference = 2 * Math.PI * 48;
   const projectedXp = computeLockInXp(active.targetMinutes, Math.max(1, Math.round(elapsedSec / 60)), active.difficulty);
   const progressPercent = Math.min(100, (elapsedSec / targetSec) * 100);
 
+  if (active.isOnBreak) {
+    const breakDurationSeconds = (Number(active.breakDurationMinutes) || 5) * 60;
+    const breakRemainingSeconds = Math.max(0, breakDurationSeconds - getLockInBreakElapsedSeconds(active));
+    if (timeEl) {
+      timeEl.textContent = usesMinuteDial
+        ? String(Math.ceil(breakRemainingSeconds / 60))
+        : `${formatLockInClock(breakRemainingSeconds)} break remaining`;
+    }
+    if (timeUnitEl) timeUnitEl.textContent = "min";
+    if (statusEl) {
+      statusEl.textContent = active.isPaused ? "Break paused" : "On a short break";
+      statusEl.classList.toggle("is-paused", active.isPaused);
+      statusEl.classList.remove("is-overtime");
+    }
+    if (progressEl) {
+      const breakProgress = Math.min(100, (getLockInBreakElapsedSeconds(active) / breakDurationSeconds) * 100);
+      if (progressEl.matches(".lockin-focus-clock__dial")) {
+        updateLockInClockDial(progressEl, breakProgress);
+      } else if (progressEl.tagName.toLowerCase() === "circle") {
+        progressEl.style.strokeDashoffset = String((2 * Math.PI * 48) * (1 - breakProgress / 100));
+      } else {
+        progressEl.style.width = `${breakProgress}%`;
+      }
+      progressEl.closest("svg")?.setAttribute("aria-valuenow", String(Math.round(breakProgress)));
+    }
+    if (breakRemainingSeconds === 0 && !active.isPaused) {
+      finishLockInBreak(active.id);
+      return;
+    }
+    if (xpEl) xpEl.textContent = `~${projectedXp} XP so far`;
+    updateLockInPictureInPicture(active, elapsedSec);
+    updateLockInPictureInPictureButton();
+    const floatingTimer = document.getElementById("floating-lockin-timer-value");
+    if (floatingTimer) {
+      floatingTimer.textContent = active.isPaused
+        ? `Break paused · ${formatLockInClock(breakRemainingSeconds)}`
+        : `${formatLockInClock(breakRemainingSeconds)} break`;
+    }
+    const floatingPause = document.querySelector("[data-floating-timer-pause]");
+    if (floatingPause) floatingPause.textContent = active.isPaused ? "Resume" : "Pause";
+    return;
+  }
+
   if (overBy >= 0) {
     if (timeEl) {
-      timeEl.textContent = overBy === 0
+      timeEl.textContent = usesMinuteDial
+        ? "0"
+        : overBy === 0
         ? "Focus block complete"
         : `${formatLockInClock(overBy)} overtime`;
     }
+    if (timeUnitEl) timeUnitEl.textContent = "min";
     if (statusEl) {
-      statusEl.textContent = active.isPaused ? "⏸️ Paused (in overtime)" : "🔥 Overtime - keep going or finish anytime";
+      statusEl.textContent = active.isPaused
+        ? "Paused (in overtime)"
+        : overBy === 0
+        ? "Focus block complete"
+        : `Overtime · ${formatLockInClock(overBy)}`;
       statusEl.classList.toggle("is-overtime", !active.isPaused);
       statusEl.classList.toggle("is-paused", active.isPaused);
     }
     if (progressEl) {
-      if (progressEl.tagName.toLowerCase() === "circle") {
+      if (progressEl.matches(".lockin-focus-clock__dial")) {
+        updateLockInClockDial(progressEl, 100);
+      } else if (progressEl.tagName.toLowerCase() === "circle") {
         progressEl.style.strokeDashoffset = "0";
       } else {
         progressEl.style.width = "100%";
@@ -1704,19 +2210,26 @@ function updateLockInTimerDisplay() {
     if (!active.notifiedAtTarget && !active.isPaused) {
       active.notifiedAtTarget = true;
       saveState();
-      addNotification(`Lock In time's up for "${active.title}" - you can keep going!`, "⏰");
+      addNotification(`Lock In time's up for "${active.title}" - you can keep going!`, "clock");
       if (!areQuestifyNotificationsMuted()) triggerCompletionFeedback();
     }
   } else {
-    if (timeEl) timeEl.textContent = `${formatLockInClock(remainingSec)} remaining`;
+    if (timeEl) {
+      timeEl.textContent = usesMinuteDial
+        ? String(Math.ceil(remainingSec / 60))
+        : `${formatLockInClock(remainingSec)} remaining`;
+    }
+    if (timeUnitEl) timeUnitEl.textContent = "min";
     if (statusEl) {
-      statusEl.textContent = active.isPaused ? "⏸️ Paused" : "Locked in...";
+      statusEl.textContent = active.isPaused ? "Paused" : "Locked in...";
       statusEl.classList.remove("is-overtime");
       statusEl.classList.toggle("is-paused", active.isPaused);
     }
     if (progressEl) {
-      if (progressEl.tagName.toLowerCase() === "circle") {
-        progressEl.style.strokeDashoffset = String(circumference * (1 - progressPercent / 100));
+      if (progressEl.matches(".lockin-focus-clock__dial")) {
+        updateLockInClockDial(progressEl, progressPercent);
+      } else if (progressEl.tagName.toLowerCase() === "circle") {
+        progressEl.style.strokeDashoffset = String((2 * Math.PI * 48) * (1 - progressPercent / 100));
       } else {
         progressEl.style.width = `${progressPercent}%`;
       }
@@ -1724,7 +2237,6 @@ function updateLockInTimerDisplay() {
     }
   }
 
-  const xpEl = document.getElementById("lockin-xp-preview");
   if (xpEl) xpEl.textContent = `~${projectedXp} XP so far`;
   updateLockInPictureInPicture(active, elapsedSec);
   updateLockInPictureInPictureButton();
@@ -1763,7 +2275,12 @@ function handleLockInPageHide() {
   const active = getActiveLockIn();
   if (!active || active.isPaused) return;
 
-  active.accumulatedSeconds = getLockInElapsedSeconds(active);
+  if (active.isOnBreak) {
+    active.breakAccumulatedSeconds = getLockInBreakElapsedSeconds(active);
+    active.breakStartedAt = null;
+  } else {
+    active.accumulatedSeconds = getLockInElapsedSeconds(active);
+  }
   active.isPaused = true;
   active.wasInterrupted = true;
   saveState();
@@ -1777,7 +2294,7 @@ function renderLockInExitDialog() {
   return `
     <div class="modal-overlay lockin-exit-overlay">
       <section class="modal-card card lockin-exit-dialog" role="dialog" aria-modal="true" aria-labelledby="lockin-exit-title" aria-describedby="lockin-exit-description">
-        <div class="lockin-exit-dialog__icon" aria-hidden="true">⏸️</div>
+        <div class="lockin-exit-dialog__icon" aria-hidden="true">${renderAppIcon("clock")}</div>
         <p class="dashboard-section__eyebrow">YOUR FOCUS SESSION</p>
         <h2 id="lockin-exit-title">Your Lock In was paused</h2>
         <p id="lockin-exit-description" class="text-muted">
@@ -1825,6 +2342,12 @@ function attachLockInExitDialogHandlers() {
           console.error(`Unknown Lock In exit action: "${button.dataset.lockinExitAction}"`);
       }
     });
+  });
+  const overlay = dialog.closest(".modal-overlay");
+  overlay?.addEventListener("click", (event) => {
+    if (event.target === overlay) {
+      dialog.querySelector("[data-lockin-exit-action='quit']")?.click();
+    }
   });
   dialog.querySelector("[data-lockin-exit-action='quit']")?.focus();
 }
@@ -1893,7 +2416,7 @@ function awardXp(amount, opts = {}) {
   if (!opts.skipSave) saveState();
 
   if (state.user.level > levelBefore) {
-    addNotification(`Level Up! You reached Level ${state.user.level}`, "🎉");
+    addNotification(`Level Up! You reached Level ${state.user.level}`, "award");
   }
 }
 
@@ -1970,10 +2493,7 @@ function updateStreak() {
 // -------------------------------------
 // Badges: definitions (rules as data)
 // -------------------------------------
-// Each badge carries a `tier`: "easy" ones are reachable within a user's
-// first few sessions and double as a tour of every feature (Lock In,
-// recurring challenges, archiving, categories, weekly goals...); "hard"
-// ones are longer-run milestones and mastery goals.
+// Each badge carries a tier that reflects the effort needed to earn it.
 const BADGES = [
   // ============= EASY (11) - quick wins that also introduce features =============
   {
@@ -1981,7 +2501,7 @@ const BADGES = [
     tier: "easy",
     name: "First Step",
     description: "Complete your first challenge",
-    icon: "🌱",
+    icon: "🧩",
     condition: (s) => getCompletedChallenges(s).length >= 1,
   },
   {
@@ -1996,9 +2516,9 @@ const BADGES = [
     id: "five-challenges",
     tier: "easy",
     name: "Getting Started",
-    description: "Complete 5 challenges",
+    description: "Reach 5 total wins across habits and challenges",
     icon: "⭐",
-    condition: (s) => getCompletedChallenges(s).length >= 5,
+    condition: (s) => getTotalWins(s) >= 5,
   },
   {
     id: "streak-3",
@@ -2012,9 +2532,11 @@ const BADGES = [
     id: "first-recurring",
     tier: "easy",
     name: "Habit Loop",
-    description: "Complete a recurring challenge",
+    description: "Keep one daily habit or recurring challenge going for 3 days",
     icon: "🔁",
-    condition: (s) => s.challenges.some((c) => c.completed && c.recurrence && c.recurrence !== "none"),
+    condition: (s) =>
+      s.challenges.some((c) => c.completed && c.recurrence && c.recurrence !== "none") ||
+      (s.habits || []).some((habit) => getHabitStreakStats(habit).longest >= 3),
   },
   {
     id: "first-archive",
@@ -2035,7 +2557,7 @@ const BADGES = [
   },
   {
     id: "category-explorer",
-    tier: "easy",
+    tier: "medium",
     name: "Explorer",
     description: "Complete challenges or habits in 3 different categories",
     icon: "🧭",
@@ -2071,57 +2593,65 @@ const BADGES = [
     icon: "🌿",
     condition: (s) => getTotalHabitCompletions(s) >= 1,
   },
+  {
+    id: "habit-5-checkins",
+    tier: "easy",
+    name: "Rooted",
+    description: "Log 5 daily habit check-ins",
+    icon: "🪴",
+    condition: (s) => getTotalHabitCompletions(s) >= 5,
+  },
 
-  // ============= BADGES (11 easy, 20 medium, 33 hard) =============
+  // ============= Win and consistency milestones =============
 
   // --- Challenge count milestones ---
   {
     id: "ten-challenges",
     tier: "medium",
     name: "Building Momentum",
-    description: "Complete 8 challenges",
+    description: "Reach 10 total wins across habits and challenges",
     icon: "🔟",
-    condition: (s) => getCompletedChallenges(s).length >= 8,
+    condition: (s) => getTotalWins(s) >= 10,
   },
   {
     id: "twenty-challenges",
     tier: "medium",
     name: "Dedicated",
-    description: "Complete 16 challenges",
+    description: "Reach 25 total wins across habits and challenges",
     icon: "🏆",
-    condition: (s) => getCompletedChallenges(s).length >= 16,
+    condition: (s) => getTotalWins(s) >= 25,
   },
   {
     id: "fifty-challenges",
     tier: "medium",
     name: "Unstoppable",
-    description: "Complete 40 challenges",
+    description: "Reach 50 total wins across habits and challenges",
     icon: "🚴",
-    condition: (s) => getCompletedChallenges(s).length >= 40,
+    condition: (s) => getTotalWins(s) >= 50,
   },
   {
     id: "hundred-challenges",
     tier: "hard",
     name: "Centurion",
-    description: "Complete 100 challenges",
+    description: "Reach 100 total wins across habits and challenges",
     icon: "🛡️",
-    condition: (s) => getCompletedChallenges(s).length >= 100,
+    condition: (s) => getTotalWins(s) >= 100,
   },
   {
     id: "two-fifty-challenges",
     tier: "hard",
     name: "Relentless",
-    description: "Complete 250 challenges",
+    description: "Reach 250 total wins across habits and challenges",
     icon: "🎖️",
-    condition: (s) => getCompletedChallenges(s).length >= 250,
+    condition: (s) => getTotalWins(s) >= 250,
   },
   {
     id: "five-hundred-challenges",
     tier: "hard",
     name: "Titan",
-    description: "Complete 500 challenges",
+    description: "Reach 500 total wins across habits and challenges",
     icon: "🏅",
-    condition: (s) => getCompletedChallenges(s).length >= 500,
+    condition: (s) => getTotalWins(s) >= 500,
   },
 
   // --- Level milestones ---
@@ -2204,7 +2734,7 @@ const BADGES = [
     tier: "medium",
     name: "Week Warrior",
     description: "Reach a 6-day streak",
-    icon: "🗓️",
+    icon: "🌞",
     condition: (s) => s.user.streak >= 6,
   },
   {
@@ -2301,15 +2831,31 @@ const BADGES = [
     id: "habit-50-checkins",
     tier: "medium",
     name: "Habit Architect",
-    description: "Log 40 daily habit completions",
+    description: "Log 25 daily habit check-ins",
     icon: "🧱",
-    condition: (s) => getTotalHabitCompletions(s) >= 40,
+    condition: (s) => getTotalHabitCompletions(s) >= 25,
+  },
+  {
+    id: "habit-100-checkins",
+    tier: "hard",
+    name: "Steady Growth",
+    description: "Log 100 daily habit check-ins",
+    icon: "🌳",
+    condition: (s) => getTotalHabitCompletions(s) >= 100,
+  },
+  {
+    id: "habit-365-checkins",
+    tier: "hard",
+    name: "A Year of Rituals",
+    description: "Log 365 daily habit check-ins",
+    icon: "🏵️",
+    condition: (s) => getTotalHabitCompletions(s) >= 365,
   },
 
   // --- Difficulty & variety ---
   {
     id: "challenge-crusher",
-    tier: "hard",
+    tier: "medium",
     name: "Challenge Crusher",
     description: "Complete a Hard difficulty challenge",
     icon: "💪",
@@ -2317,7 +2863,7 @@ const BADGES = [
   },
   {
     id: "well-rounded",
-    tier: "hard",
+    tier: "medium",
     name: "Well Rounded",
     description: "Complete one Easy, Medium, and Hard challenge or habit check-in",
     icon: "🎯",
@@ -2365,7 +2911,7 @@ const BADGES = [
   // --- Time-based ---
   {
     id: "early-bird",
-    tier: "hard",
+    tier: "medium",
     name: "Early Bird",
     description: "Complete a challenge before 8 AM",
     icon: "🌅",
@@ -2377,7 +2923,7 @@ const BADGES = [
   },
   {
     id: "night-owl",
-    tier: "hard",
+    tier: "medium",
     name: "Night Owl",
     description: "Complete a challenge after 10 PM",
     icon: "🦉",
@@ -2405,24 +2951,29 @@ const BADGES = [
   },
   {
     id: "weekend-warrior",
-    tier: "hard",
+    tier: "easy",
     name: "Weekend Warrior",
-    description: "Complete a challenge on both a Saturday and a Sunday",
+    description: "Log wins on both a Saturday and a Sunday",
     icon: "🏖️",
     condition: (s) => {
       const days = new Set(
-        s.challenges
-          .filter((c) => c.completed && c.dateCompleted)
-          .map((c) => new Date(c.dateCompleted).getDay())
+        [
+          ...s.challenges
+            .filter((c) => c.completed && c.dateCompleted)
+            .map((c) => c.dateCompleted.slice(0, 10)),
+          ...(s.habits || []).flatMap((habit) =>
+            Array.isArray(habit.completedDates) ? habit.completedDates : []
+          ),
+        ].map((date) => new Date(`${date}T00:00:00`).getDay())
       );
       return days.has(0) && days.has(6);
     },
   },
   {
     id: "triple-threat",
-    tier: "medium",
+    tier: "easy",
     name: "Triple Threat",
-    description: "Complete 2 challenges in a single day",
+    description: "Complete 2 habit or challenge wins in a single day",
     icon: "⚡",
     condition: (s) => {
       const counts = {};
@@ -2432,6 +2983,11 @@ const BADGES = [
           const d = c.dateCompleted.slice(0, 10);
           counts[d] = (counts[d] || 0) + 1;
         });
+      (s.habits || []).forEach((habit) => {
+        (Array.isArray(habit.completedDates) ? habit.completedDates : []).forEach((date) => {
+          counts[date] = (counts[date] || 0) + 1;
+        });
+      });
       return Object.values(counts).some((count) => count >= 2);
     },
   },
@@ -2473,7 +3029,7 @@ const BADGES = [
   // --- Recurring challenges ---
   {
     id: "recurring-streak-5",
-    tier: "hard",
+    tier: "medium",
     name: "Habit Builder",
     description: "Complete 5 occurrences of the same recurring challenge",
     icon: "🔗",
@@ -2493,7 +3049,7 @@ const BADGES = [
   // --- Due-date urgency ---
   {
     id: "comeback",
-    tier: "hard",
+    tier: "medium",
     name: "Comeback",
     description: "Complete a challenge after its due date",
     icon: "🔄",
@@ -2520,7 +3076,7 @@ const BADGES = [
   // --- Daily goal ---
   {
     id: "goal-crusher",
-    tier: "hard",
+    tier: "medium",
     name: "Goal Crusher",
     description: "Hit your daily goal",
     icon: "🏹",
@@ -2530,7 +3086,7 @@ const BADGES = [
   // --- Personalization ---
   {
     id: "theme-switcher",
-    tier: "hard",
+    tier: "easy",
     name: "Palette Explorer",
     description: "Choose a new color theme",
     icon: "🌗",
@@ -2538,7 +3094,7 @@ const BADGES = [
   },
   {
     id: "reminder-enabled",
-    tier: "hard",
+    tier: "easy",
     name: "Stay Alert",
     description: "Turn on daily reminders",
     icon: "🔔",
@@ -2546,7 +3102,7 @@ const BADGES = [
   },
   {
     id: "tour-complete",
-    tier: "hard",
+    tier: "easy",
     name: "Orientation Complete",
     description: "Finish the onboarding tour",
     icon: "🎓",
@@ -2556,7 +3112,7 @@ const BADGES = [
   // --- Meta badges (badges about badges) ---
   {
     id: "badge-collector",
-    tier: "hard",
+    tier: "medium",
     name: "Collector",
     description: "Unlock 10 badges",
     icon: "🎒",
@@ -2572,6 +3128,58 @@ const BADGES = [
   },
 ];
 
+const BADGE_DIFFICULTY_ORDER = [
+  "first-daily-habit",
+  "habit-5-checkins",
+  "first-challenge",
+  "five-challenges",
+  "streak-3",
+  "first-lockin",
+  "first-recurring",
+  "first-planned",
+  "habit-week-streak",
+  "habit-50-checkins",
+  "ten-challenges",
+  "twenty-challenges",
+  "fifty-challenges",
+  "level-5",
+  "level-7",
+  "level-10",
+  "level-15",
+  "streak-7",
+  "streak-14",
+  "streak-30",
+  "xp-500",
+  "xp-1000",
+  "xp-2000",
+  "habit-100-checkins",
+  "habit-365-checkins",
+  "hundred-challenges",
+  "two-fifty-challenges",
+  "five-hundred-challenges",
+  "level-20",
+  "level-25",
+  "level-30",
+  "level-40",
+  "level-50",
+  "streak-60",
+  "streak-100",
+  "streak-365",
+  "xp-5000",
+  "xp-10000",
+];
+
+function sortBadgesByDifficulty(badges) {
+  return badges.slice().sort((a, b) => {
+    const rankA = BADGE_DIFFICULTY_ORDER.indexOf(a.id);
+    const rankB = BADGE_DIFFICULTY_ORDER.indexOf(b.id);
+    if (rankA !== -1 && rankB !== -1) return rankA - rankB;
+    if (rankA !== -1) return -1;
+    if (rankB !== -1) return 1;
+    return BADGES.indexOf(a) - BADGES.indexOf(b);
+  });
+}
+
 function checkBadges(opts = {}) {
   BADGES.forEach((badge) => {
     const alreadyUnlocked = state.unlockedBadgeIds.includes(badge.id);
@@ -2579,7 +3187,7 @@ function checkBadges(opts = {}) {
 
     if (badge.condition(state)) {
       state.unlockedBadgeIds.push(badge.id);
-      addNotification(`Badge unlocked: ${badge.name}`, badge.icon);
+      addNotification(`Badge unlocked: ${badge.name}`, "award");
       triggerBadgeFeedback();
     }
   });
@@ -2697,7 +3305,7 @@ function addNotification(message, icon) {
   state.notifications = state.notifications.slice(0, CONFIG.MAX_NOTIFICATIONS);
   saveState();
 
-  showToast(`${escapeHTML(icon)} ${escapeHTML(message)}`);
+  showToast(escapeHTML(message));
   renderNotifBell();
 }
 
@@ -2758,7 +3366,7 @@ function renderNotifBell() {
     .map(
       (n) => `
         <div class="notif-item ${n.isRead ? "" : "is-unread"}" data-id="${n.id}">
-          <div class="notif-item__icon">${escapeHTML(n.icon)}</div>
+          <div class="notif-item__icon">${renderNotificationIcon(n.icon)}</div>
           <div>
             <div class="notif-item__message">${escapeHTML(n.message)}</div>
             <div class="notif-item__time">${formatRelativeTime(n.timestamp)}</div>
@@ -2831,6 +3439,12 @@ function initNotifBell() {
       bellBtn.setAttribute("aria-expanded", "false");
     }
   });
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || panel.classList.contains("is-hidden")) return;
+    panel.classList.add("is-hidden");
+    bellBtn.setAttribute("aria-expanded", "false");
+    bellBtn.focus();
+  });
 
   renderNotifBell();
 }
@@ -2881,20 +3495,216 @@ function getFilteredChallenges() {
 // -------------------------------------
 let toastTimeoutId = null;
 
-function showToast(message) {
+function showToast(message, tone = "default", action = null) {
   if (areQuestifyNotificationsMuted()) return;
 
   const toastEl = document.getElementById("toast");
   if (!toastEl) return;
 
-  toastEl.textContent = message;
+  toastEl.replaceChildren();
+  const messageNode = document.createElement("span");
+  messageNode.className = "toast__message";
+  messageNode.textContent = message;
+  toastEl.append(messageNode);
+  toastEl.classList.toggle("is-actionable", Boolean(action?.label && action?.onClick));
+  if (action?.label && action?.onClick) {
+    const actionButton = document.createElement("button");
+    actionButton.type = "button";
+    actionButton.className = "toast__action";
+    actionButton.textContent = action.label;
+    actionButton.addEventListener("click", () => {
+      if (toastTimeoutId) clearTimeout(toastTimeoutId);
+      toastEl.classList.remove("is-visible", "is-actionable");
+      delete toastEl.dataset.tone;
+      toastEl.replaceChildren();
+      action.onClick();
+    });
+    toastEl.append(actionButton);
+  }
+  toastEl.dataset.tone = tone;
   toastEl.classList.add("is-visible");
 
   if (toastTimeoutId) clearTimeout(toastTimeoutId);
 
   toastTimeoutId = setTimeout(() => {
-    toastEl.classList.remove("is-visible");
+    toastEl.classList.remove("is-visible", "is-actionable");
+    delete toastEl.dataset.tone;
+    toastEl.replaceChildren();
   }, CONFIG.TOAST_DURATION_MS);
+}
+
+function openPastHabitSettings() {
+  navigateTo("settings");
+  const setting = document.getElementById("allow-past-habit-edits-switch");
+  setting?.scrollIntoView({ block: "center" });
+  setting?.focus({ preventScroll: true });
+}
+
+let customTooltipTarget = null;
+let customTooltipObserver = null;
+
+function moveTitleAttributesToTooltips(root) {
+  const elements = [];
+  if (root instanceof Element && root.hasAttribute("title")) elements.push(root);
+  if (root.querySelectorAll) elements.push(...root.querySelectorAll("[title]"));
+
+  elements.forEach((element) => {
+    const label = element.getAttribute("title")?.trim();
+    if (!label) return;
+    element.dataset.tooltip = label;
+    element.removeAttribute("title");
+    if (!element.getAttribute("aria-label") &&
+        !element.getAttribute("aria-labelledby") &&
+        !element.textContent.trim() &&
+        !element.querySelector("img[alt], [aria-label]")) {
+      element.setAttribute("aria-label", label);
+    }
+  });
+}
+
+function hideCustomTooltip() {
+  if (!customTooltipTarget) return;
+  const ids = (customTooltipTarget.getAttribute("aria-describedby") || "")
+    .split(/\s+/)
+    .filter((id) => id && id !== "questify-custom-tooltip");
+  if (customTooltipTarget.dataset.tooltipDescription === "true") {
+    if (ids.length) customTooltipTarget.setAttribute("aria-describedby", ids.join(" "));
+    else customTooltipTarget.removeAttribute("aria-describedby");
+    delete customTooltipTarget.dataset.tooltipDescription;
+  }
+  customTooltipTarget = null;
+
+  const tooltip = document.getElementById("questify-custom-tooltip");
+  if (tooltip) {
+    tooltip.classList.remove("is-visible");
+    tooltip.setAttribute("aria-hidden", "true");
+    tooltip.hidden = true;
+  }
+}
+
+function positionCustomTooltip() {
+  if (!customTooltipTarget) return;
+  const tooltip = document.getElementById("questify-custom-tooltip");
+  if (!tooltip) return;
+
+  const targetRect = customTooltipTarget.getBoundingClientRect();
+  const tooltipRect = tooltip.getBoundingClientRect();
+  const margin = 12;
+  const gap = 8;
+  const top = targetRect.top >= tooltipRect.height + gap + margin
+    ? targetRect.top - tooltipRect.height - gap
+    : targetRect.bottom + gap;
+  const left = Math.max(
+    margin,
+    Math.min(
+      targetRect.left + (targetRect.width - tooltipRect.width) / 2,
+      window.innerWidth - tooltipRect.width - margin
+    )
+  );
+
+  tooltip.style.left = `${left}px`;
+  tooltip.style.top = `${Math.max(margin, Math.min(top, window.innerHeight - tooltipRect.height - margin))}px`;
+}
+
+function showCustomTooltip(target) {
+  const navButton = target?.closest(".app-nav__btn");
+  const expandedSidebar = document.body.classList.contains("nav-layout-sidebar") &&
+    (!document.body.classList.contains("is-nav-collapsed") ||
+      document.body.classList.contains("is-mobile-nav-open"));
+  const expandedMoreMenu = target?.closest(".app-nav-more-menu") &&
+    target.closest(".app-nav")?.classList.contains("is-more-open");
+  if (navButton && (expandedSidebar || expandedMoreMenu)) {
+    if (customTooltipTarget === navButton) hideCustomTooltip();
+    return;
+  }
+  const label = target?.dataset.tooltip?.trim();
+  if (!label) return;
+  if (customTooltipTarget === target) {
+    positionCustomTooltip();
+    return;
+  }
+  hideCustomTooltip();
+
+  const tooltip = document.getElementById("questify-custom-tooltip");
+  if (!tooltip) return;
+  customTooltipTarget = target;
+  tooltip.textContent = label;
+  tooltip.hidden = false;
+  tooltip.setAttribute("aria-hidden", "false");
+
+  const describedBy = new Set((target.getAttribute("aria-describedby") || "").split(/\s+/).filter(Boolean));
+  if (!describedBy.has(tooltip.id)) {
+    describedBy.add(tooltip.id);
+    target.dataset.tooltipDescription = "true";
+    target.setAttribute("aria-describedby", [...describedBy].join(" "));
+  }
+
+  positionCustomTooltip();
+  requestAnimationFrame(() => {
+    if (customTooltipTarget !== target) return;
+    positionCustomTooltip();
+    tooltip.classList.add("is-visible");
+  });
+}
+
+function initCustomTooltips() {
+  const tooltip = document.createElement("div");
+  tooltip.id = "questify-custom-tooltip";
+  tooltip.className = "app-tooltip";
+  tooltip.setAttribute("role", "tooltip");
+  tooltip.setAttribute("aria-hidden", "true");
+  tooltip.hidden = true;
+  document.body.appendChild(tooltip);
+  moveTitleAttributesToTooltips(document.body);
+
+  document.addEventListener("pointerover", (event) => {
+    if (event.pointerType === "touch" || !(event.target instanceof Element)) return;
+    const target = event.target.closest("[data-tooltip]");
+    if (target) showCustomTooltip(target);
+  });
+  document.addEventListener("pointerout", (event) => {
+    if (!(event.target instanceof Element)) return;
+    const target = event.target.closest("[data-tooltip]");
+    if (
+      target &&
+      target === customTooltipTarget &&
+      !target.contains(event.relatedTarget) &&
+      target !== document.activeElement &&
+      !target.contains(document.activeElement)
+    ) {
+      hideCustomTooltip();
+    }
+  });
+  document.addEventListener("focusin", (event) => {
+    if (!(event.target instanceof Element)) return;
+    const target = event.target.closest("[data-tooltip]");
+    if (target) showCustomTooltip(target);
+  });
+  document.addEventListener("focusout", (event) => {
+    if (!(event.target instanceof Element)) return;
+    const target = event.target.closest("[data-tooltip]");
+    if (target && !target.contains(event.relatedTarget)) hideCustomTooltip();
+  });
+  window.addEventListener("scroll", positionCustomTooltip, true);
+  window.addEventListener("resize", positionCustomTooltip);
+
+  customTooltipObserver = new MutationObserver((records) => {
+    if (customTooltipTarget && !document.body.contains(customTooltipTarget)) {
+      hideCustomTooltip();
+    }
+    records.forEach((record) => {
+      if (record.type === "attributes") moveTitleAttributesToTooltips(record.target);
+      record.addedNodes?.forEach((node) => {
+        if (node instanceof Element) moveTitleAttributesToTooltips(node);
+      });
+    });
+  });
+  customTooltipObserver.observe(document.body, {
+    attributes: true,
+    attributeFilter: ["title"],
+    childList: true,
+    subtree: true,
+  });
 }
 
 // -------------------------------------
@@ -2902,6 +3712,26 @@ function showToast(message) {
 // -------------------------------------
 let calendarViewDate = new Date(`${calendarSelectedDate}T00:00:00`);
 let weekViewDate = new Date(`${calendarSelectedDate}T00:00:00`);
+let habitAnalyticsDate = new Date(`${getTodayDateString()}T00:00:00`);
+let habitWeekViewDate = new Date(`${getTodayDateString()}T00:00:00`);
+
+function formatLocalDateString(date) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+function shiftDateByPeriod(date, period, offset) {
+  const shifted = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  if (period === "year") {
+    const targetYear = shifted.getFullYear() + offset;
+    return new Date(targetYear, shifted.getMonth(), Math.min(shifted.getDate(), new Date(targetYear, shifted.getMonth() + 1, 0).getDate()));
+  }
+  if (period === "month") {
+    const targetMonth = new Date(shifted.getFullYear(), shifted.getMonth() + offset, 1);
+    return new Date(targetMonth.getFullYear(), targetMonth.getMonth(), Math.min(shifted.getDate(), new Date(targetMonth.getFullYear(), targetMonth.getMonth() + 1, 0).getDate()));
+  }
+  shifted.setDate(shifted.getDate() + offset * (period === "week" ? 7 : 1));
+  return shifted;
+}
 
 // -------------------------------------
 // Habit Calendar: data aggregation
@@ -2913,9 +3743,7 @@ function getCalendarActivityForMonth(year, month) {
   const activityByDate = new Map();
   for (let day = 1; day <= daysInMonth; day++) {
     const dateStr = `${year}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-    const eligibleHabits = getActiveHabits().filter((habit) =>
-      (habit.createdDate || (habit.createdAt || "").slice(0, 10)) <= dateStr
-    );
+    const eligibleHabits = getActiveHabits().filter((habit) => isHabitEligibleOnDate(habit, dateStr));
     const completedHabits = getHabitCompletionsForDate(dateStr);
     activityByDate.set(dateStr, {
       count: completedHabits.length,
@@ -2972,7 +3800,7 @@ function getCalendarMonthSummary(year, month) {
 // the leading/trailing days from adjacent months needed to fill full weeks.
 function getCalendarGridData(year, month) {
   const firstOfMonth = new Date(year, month, 1);
-  const startDayOfWeek = firstOfMonth.getDay(); // 0 = Sunday
+  const leadingDayCount = (firstOfMonth.getDay() - getWeekStartDay() + 7) % 7;
 
   const daysInMonth = new Date(year, month + 1, 0).getDate();
   const activityByDate = getCalendarActivityForMonth(year, month);
@@ -2982,7 +3810,7 @@ function getCalendarGridData(year, month) {
 
   // Leading days from the previous month (to fill the first week)
   const daysInPrevMonth = new Date(year, month, 0).getDate();
-  for (let i = startDayOfWeek - 1; i >= 0; i--) {
+  for (let i = leadingDayCount - 1; i >= 0; i--) {
     const day = daysInPrevMonth - i;
     cells.push({ day, inMonth: false, dateStr: null, count: 0, isToday: false });
   }
@@ -3018,7 +3846,7 @@ function getCalendarGridData(year, month) {
 
   // Trailing days from the next month (to fill the last week)
   while (cells.length % 7 !== 0) {
-    const day = cells.length - (startDayOfWeek + daysInMonth) + 1;
+    const day = cells.length - (leadingDayCount + daysInMonth) + 1;
     cells.push({ day, inMonth: false, dateStr: null, count: 0, isToday: false });
   }
 
@@ -3038,11 +3866,18 @@ function getIntensityLevel(count) {
 // Daily goal: progress toward user.dailyGoal
 // -------------------------------------
 function getTodayCompletedCount(s = state) {
+  return getTodayCompletedChallengeCount(s) + getTodayCompletedHabitCount(s);
+}
+
+function getTodayCompletedChallengeCount(s = state) {
   const today = getTodayDateString();
-  const challengeCount = getCompletedChallenges(s).filter(
-    (c) => (c.dateCompleted || c.dateCreated).slice(0, 10) === today
+  return getCompletedChallenges(s).filter(
+    (challenge) => (challenge.dateCompleted || challenge.dateCreated).slice(0, 10) === today
   ).length;
-  return challengeCount + getHabitCompletionsForDate(today, s, true).length;
+}
+
+function getTodayCompletedHabitCount(s = state) {
+  return getHabitCompletionsForDate(getTodayDateString(), s, true).length;
 }
 
 function getDailyGoalProgress() {
@@ -3060,13 +3895,13 @@ function setDailyGoal(goal) {
 }
 
 // -------------------------------------
-// Shared week-bounds helper (Sun-Sat), reused by weekly stats, category
+// Shared configured-week bounds, reused by weekly stats, category
 // balance, and the Challenges "This Week" due filter.
 // -------------------------------------
 function getCurrentWeekBounds() {
   const now = new Date();
   const startOfWeek = new Date(now);
-  startOfWeek.setDate(now.getDate() - now.getDay());
+  startOfWeek.setDate(now.getDate() - getWeekOffset(now));
   startOfWeek.setHours(0, 0, 0, 0);
   const endOfWeek = new Date(startOfWeek);
   endOfWeek.setDate(startOfWeek.getDate() + 6);
@@ -3090,11 +3925,21 @@ function getCategoryBalanceThisWeek() {
     const d = new Date(referenceDate);
     return d >= startOfWeek && d <= endOfWeek;
   });
+  const weekStart = `${startOfWeek.getFullYear()}-${String(startOfWeek.getMonth() + 1).padStart(2, "0")}-${String(startOfWeek.getDate()).padStart(2, "0")}`;
+  const weekEnd = `${endOfWeek.getFullYear()}-${String(endOfWeek.getMonth() + 1).padStart(2, "0")}-${String(endOfWeek.getDate()).padStart(2, "0")}`;
+  const habitCounts = new Map();
+  (state.habits || []).forEach((habit) => {
+    const checkIns = (habit.completedDates || []).filter((date) => date >= weekStart && date <= weekEnd).length;
+    const category = habit.category || "general";
+    habitCounts.set(category, (habitCounts.get(category) || 0) + checkIns);
+  });
 
   return Object.keys(CATEGORY_CONFIG).map((categoryId) => ({
     id: categoryId,
     ...getCategoryConfig(categoryId),
-    count: thisWeekCompletions.filter((c) => (c.category || "general") === categoryId).length,
+    count:
+      thisWeekCompletions.filter((c) => (c.category || "general") === categoryId).length +
+      (habitCounts.get(categoryId) || 0),
   }));
 }
 
@@ -3105,6 +3950,7 @@ function getCategoryBalanceThisWeek() {
 // -------------------------------------
 function checkDailyReminder() {
   if (!state.preferences.remindersEnabled) return;
+  if (state.preferences.remindersBackgroundEnabled) return;
   if (areQuestifyNotificationsMuted()) return;
   if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
 
@@ -3142,15 +3988,41 @@ async function enableReminders() {
   }
   if (permission !== "granted") return false;
 
+  state.preferences.remindersBackgroundEnabled = false;
+  try {
+    const registration = await navigator.serviceWorker?.ready;
+    if (registration && "periodicSync" in registration) {
+      await registration.periodicSync.register("questify-daily-reminder", {
+        minInterval: 24 * 60 * 60 * 1000,
+      });
+      state.preferences.remindersBackgroundEnabled = true;
+    }
+  } catch (error) {
+    console.warn("Background daily reminders are unavailable in this browser:", error);
+  }
   state.preferences.remindersEnabled = true;
   saveState();
-  checkDailyReminder();
+  if (!state.preferences.remindersBackgroundEnabled) checkDailyReminder();
   return true;
 }
 
-function disableReminders() {
+async function disableReminders() {
+  if (state.preferences.remindersBackgroundEnabled) {
+    try {
+      const registration = await navigator.serviceWorker?.ready;
+      if (registration?.periodicSync) {
+        await registration.periodicSync.unregister("questify-daily-reminder");
+      }
+    } catch (error) {
+      console.error("Could not disable background daily reminders:", error);
+      showToast("Questify couldn't turn off background reminders. Please try again.");
+      return false;
+    }
+  }
   state.preferences.remindersEnabled = false;
+  state.preferences.remindersBackgroundEnabled = false;
   saveState();
+  return true;
 }
 
 // -------------------------------------
@@ -3181,98 +4053,57 @@ function getLast7DaysCompletionCounts() {
   return counts;
 }
 
-// -------------------------------------
-// Stats: draw bar chart on canvas
-// -------------------------------------
-function drawActivityChart(canvasId = "activity-chart") {
-  requestAnimationFrame(() => {
-    const canvas = document.getElementById(canvasId);
-    if (!canvas) return;
+function getLast7DaysActivitySummary() {
+  const days = getLast7DaysCompletionCounts();
+  const habitCounts = days.map((day) => getHabitCompletionsForDate(day.date, state, true).length);
+  const totalWins = days.reduce((total, day) => total + day.count, 0);
+  const habitWins = habitCounts.reduce((total, count) => total + count, 0);
+  const bestDay = days.reduce(
+    (best, day) => day.count > (best?.count || 0) ? day : best,
+    null
+  );
 
-    const ctx = canvas.getContext("2d");
-    drawActivityChartInner(canvas, ctx);
-  });
+  return {
+    days,
+    totalWins,
+    habitWins,
+    challengeWins: Math.max(0, totalWins - habitWins),
+    activeDays: days.filter((day) => day.count > 0).length,
+    bestDay: bestDay?.count ? bestDay : null,
+  };
 }
 
-function drawActivityChartInner(canvas, ctx) {
-  const displayWidth = canvas.clientWidth;
-  const displayHeight = canvas.clientHeight;
-  canvas.width = displayWidth;
-  canvas.height = displayHeight;
+function renderProfileWeeklyActivity(summary) {
+  if (!summary.totalWins) {
+    return `
+      <div class="profile-weekly-activity__empty">
+        <strong>Your week starts with one win.</strong>
+        <p>Check in a habit or complete a challenge to see your progress take shape here.</p>
+      </div>
+    `;
+  }
 
-  const data = getLast7DaysCompletionCounts();
-  const maxCount = Math.max(1, ...data.map((d) => d.count));
-  const todayStr = getTodayDateString();
-
-  const paddingTop = 22;
-  const paddingBottom = 20;
-  const paddingSide = 8;
-  const chartWidth = displayWidth - paddingSide * 2;
-  const chartHeight = displayHeight - paddingTop - paddingBottom;
-  const barGap = 10;
-  const barWidth = chartWidth / data.length - barGap;
-  const barRadius = Math.min(6, barWidth / 2);
-
-  ctx.clearRect(0, 0, displayWidth, displayHeight);
-
-  // Baseline
-  ctx.strokeStyle = "rgba(255, 255, 255, 0.08)";
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.moveTo(paddingSide, paddingTop + chartHeight + 0.5);
-  ctx.lineTo(displayWidth - paddingSide, paddingTop + chartHeight + 0.5);
-  ctx.stroke();
-
-  data.forEach((point, i) => {
-    const isToday = point.date === todayStr;
-    const minBarHeight = 4;
-    const barHeight = point.count > 0 ? Math.max(minBarHeight, (point.count / maxCount) * chartHeight) : minBarHeight;
-    const x = paddingSide + i * (barWidth + barGap);
-    const y = paddingTop + (chartHeight - barHeight);
-
-    // Bar - gradient fill on today, muted flat fill on other days so
-    // "today" pops out at a glance instead of every bar looking the same.
-    if (point.count === 0) {
-      ctx.fillStyle = "rgba(255, 255, 255, 0.08)";
-    } else if (isToday) {
-      const gradient = ctx.createLinearGradient(0, y, 0, y + barHeight);
-      gradient.addColorStop(0, "#f59e0b");
-      gradient.addColorStop(1, "#d97706");
-      ctx.fillStyle = gradient;
-    } else {
-      ctx.fillStyle = "rgba(217, 119, 6, 0.45)";
-    }
-
-    drawRoundedTopRect(ctx, x, y, barWidth, barHeight, barRadius);
-    ctx.fill();
-
-    // Value label (only when there's something to show)
-    if (point.count > 0) {
-      ctx.fillStyle = isToday ? "#f59e0b" : "#a1a1aa";
-      ctx.font = isToday ? "bold 11px system-ui, sans-serif" : "11px system-ui, sans-serif";
-      ctx.textAlign = "center";
-      ctx.fillText(point.count, x + barWidth / 2, y - 7);
-    }
-
-    // Weekday label
-    const dayLabel = CALENDAR_WEEKDAY_LABELS[new Date(`${point.date}T00:00:00`).getDay()].slice(0, 1);
-    ctx.fillStyle = isToday ? "#f59e0b" : "#71717a";
-    ctx.font = isToday ? "bold 11px system-ui, sans-serif" : "11px system-ui, sans-serif";
-    ctx.textAlign = "center";
-    ctx.fillText(dayLabel, x + barWidth / 2, displayHeight - 4);
-  });
-}
-
-function drawRoundedTopRect(ctx, x, y, width, height, radius) {
-  const r = Math.min(radius, width / 2, height);
-  ctx.beginPath();
-  ctx.moveTo(x, y + height);
-  ctx.lineTo(x, y + r);
-  ctx.arcTo(x, y, x + r, y, r);
-  ctx.lineTo(x + width - r, y);
-  ctx.arcTo(x + width, y, x + width, y + r, r);
-  ctx.lineTo(x + width, y + height);
-  ctx.closePath();
+  const maxCount = Math.max(1, ...summary.days.map((day) => day.count));
+  const today = getTodayDateString();
+  return `
+    <ol class="profile-week-chart" aria-label="Wins on each of the last seven days">
+      ${summary.days.map((day) => {
+        const date = new Date(`${day.date}T00:00:00`);
+        const weekday = new Intl.DateTimeFormat(undefined, { weekday: "short" }).format(date);
+        const dateLabel = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(date);
+        const barHeight = day.count ? Math.max(12, (day.count / maxCount) * 100) : 0;
+        const isToday = day.date === today;
+        return `
+          <li class="profile-week-chart__day ${isToday ? "is-today" : ""} ${day.count ? "has-wins" : ""}" aria-label="${escapeAttribute(`${weekday}, ${dateLabel}: ${day.count} ${day.count === 1 ? "win" : "wins"}`)}">
+            <span class="profile-week-chart__value">${day.count}</span>
+            <span class="profile-week-chart__track" aria-hidden="true"><span style="height:${barHeight}%"></span></span>
+            <span class="profile-week-chart__weekday">${escapeHTML(weekday)}</span>
+            <span class="profile-week-chart__date">${escapeHTML(dateLabel)}</span>
+          </li>
+        `;
+      }).join("")}
+    </ol>
+  `;
 }
 
 // -------------------------------------
@@ -3331,28 +4162,51 @@ function getLast7DaysHabitSummary() {
 // -------------------------------------
 function renderTodaySummaryCard() {
   const progress = getDailyGoalProgress();
+  const completedForGoal = Math.min(progress.completed, progress.goal);
+  const remaining = Math.max(0, progress.goal - completedForGoal);
   const radius = 32;
   const circumference = 2 * Math.PI * radius;
   const offset = circumference * (1 - progress.percent / 100);
 
   return `
-    <div class="card today-summary-card">
-      <div class="today-summary__half">
-        <div class="today-summary__ring-wrapper">
-          <svg viewBox="0 0 80 80" class="today-summary__ring-svg">
-            <circle cx="40" cy="40" r="${radius}" class="goal-ring-track" />
-            <circle
-              cx="40" cy="40" r="${radius}"
-              class="goal-ring-fill"
-              stroke-dasharray="${circumference}"
-              stroke-dashoffset="${offset}"
-            />
-          </svg>
-          <div class="goal-ring-label">
-            <span class="today-summary__ring-value">${progress.completed}/${progress.goal}</span>
-          </div>
+    <div class="dashboard-goal-summary">
+      <div
+        class="today-summary__ring-wrapper"
+        role="progressbar"
+        aria-labelledby="dashboard-goal-progress-label"
+        aria-valuemin="0"
+        aria-valuemax="${progress.goal}"
+        aria-valuenow="${completedForGoal}"
+        aria-valuetext="${completedForGoal} of ${progress.goal} goal check-ins"
+      >
+        <svg viewBox="0 0 80 80" class="today-summary__ring-svg" aria-hidden="true">
+          <defs>
+            <linearGradient id="daily-goal-ring-gradient" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="var(--color-primary)" />
+              <stop offset="100%" stop-color="var(--color-primary-light)" />
+            </linearGradient>
+          </defs>
+          <circle cx="40" cy="40" r="36" class="goal-ring-halo" />
+          <circle cx="40" cy="40" r="${radius}" class="goal-ring-track" />
+          <circle
+            cx="40" cy="40" r="${radius}"
+            class="goal-ring-fill"
+            stroke-dasharray="${circumference}"
+            stroke-dashoffset="${offset}"
+          />
+          <circle cx="40" cy="8" r="2.2" class="goal-ring-start" />
+        </svg>
+        <div class="goal-ring-label">
+          <span class="today-summary__ring-value">${completedForGoal}/${progress.goal}</span>
         </div>
-        <div class="text-muted">daily goal</div>
+      </div>
+      <div class="dashboard-goal-summary__copy">
+        <span id="dashboard-goal-progress-label">Daily goal</span>
+        <strong>
+          ${remaining === 0
+            ? "Goal reached"
+            : `${remaining} more ${remaining === 1 ? "check-in" : "check-ins"} to go`}
+        </strong>
       </div>
     </div>
   `;
@@ -3369,6 +4223,8 @@ function renderDashboardHabitsCard() {
   const pendingHabits = habits.filter((habit) => !completedIds.has(habit.id));
   const nextHabits = pendingHabits.slice(0, 4);
   const streak = getOverallHabitStreakStats(state, today).current;
+  const streakValue = streak > 1 ? streak : streak === 1 ? "Started!" : "Start today";
+  const streakLabel = streak > 1 ? "day streak" : streak === 1 ? "Keep it going!" : "Build your streak";
   const todayLabel = new Intl.DateTimeFormat(undefined, {
     weekday: "long",
     month: "short",
@@ -3379,13 +4235,13 @@ function renderDashboardHabitsCard() {
     <section class="card dashboard-habits-card" aria-labelledby="dashboard-habits-title">
       <div class="dashboard-habits-card__header">
         <div>
-          <p class="dashboard-section__eyebrow">DAILY REVIEW · ${escapeHTML(todayLabel)}</p>
+          <p class="dashboard-section__eyebrow">Today · ${escapeHTML(todayLabel)}</p>
           <h3 id="dashboard-habits-title">Today's habits</h3>
-          <p class="text-muted">${!habits.length
-            ? "Create a simple routine and track it here each day."
-            : !pendingHabits.length
-            ? "All habits complete. Nice work keeping your routine."
-            : `${pendingHabits.length} habit${pendingHabits.length === 1 ? "" : "s"} left for today.`}</p>
+          ${!habits.length
+            ? `<p class="text-muted">Create a simple routine and track it here each day.</p>`
+            : pendingHabits.length
+            ? `<p class="text-muted">${pendingHabits.length} habit${pendingHabits.length === 1 ? "" : "s"} left for today.</p>`
+            : ""}
         </div>
         <div class="dashboard-habits-card__actions">
           <button type="button" class="btn-secondary btn-sm" data-navigate="habits">${habits.length ? "Manage" : "Add a habit"}</button>
@@ -3395,7 +4251,7 @@ function renderDashboardHabitsCard() {
         <div class="dashboard-habits-card__stats" aria-label="Habit progress">
           <div><strong>${completedCount}<span>/${habits.length}</span></strong><span>habits done</span></div>
           <div><strong>${percent}%</strong><span>today</span></div>
-          <div><strong>${streak}</strong><span>day streak</span></div>
+          <div><strong>${streakValue}</strong><span>${streakLabel}</span></div>
         </div>
         <div class="dashboard-habits-card__meter" role="progressbar" aria-label="Today's habit completion" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}">
           <span style="width:${percent}%"></span>
@@ -3403,7 +4259,7 @@ function renderDashboardHabitsCard() {
         ${nextHabits.length ? `
           <div class="dashboard-habits-card__list-heading">
             <h4>Next up</h4>
-            <span>Check in as you go</span>
+            ${shouldShowFirstRunGuidance() ? `<span>Check in as you go</span>` : ""}
           </div>
           <div class="dashboard-habits-card__list" aria-label="Next habits to complete">
           ${nextHabits.map((habit) => {
@@ -3411,7 +4267,7 @@ function renderDashboardHabitsCard() {
               <div class="dashboard-habit-row">
                 ${renderHabitCheckButton(habit, today)}
                 <span class="dashboard-habit-row__copy">
-                  <strong>${escapeHTML(habit.title)}</strong>
+                  <strong>${escapeHTML(formatHabitTitleForDisplay(habit.title))}</strong>
                   <span>${habit.description
                     ? escapeHTML(habit.description)
                     : renderHabitCategoryTag(habit.category)}</span>
@@ -3443,7 +4299,7 @@ function dismissFirstStepWelcome() {
 }
 
 function renderFirstTimeWelcomeCard() {
-  if (state.user.hasSeenFirstStepWelcome || state.challenges.length > 0) return "";
+  if (!shouldShowFirstRunGuidance()) return "";
 
   return `
     <section class="card welcome-card first-time-welcome" aria-labelledby="first-step-title">
@@ -3452,7 +4308,7 @@ function renderFirstTimeWelcomeCard() {
         <h3 id="first-step-title">Start with five minutes.</h3>
         <p class="text-muted">A tiny, doable step is enough to get your momentum going.</p>
         <div class="welcome-card__suggestion">
-          <span class="welcome-card__suggestion-icon" aria-hidden="true">📖</span>
+          <span class="welcome-card__suggestion-icon" aria-hidden="true">${renderAppIcon("book")}</span>
           <span><strong>Read for 5 minutes</strong><small>Easy · Learning · +10 XP</small></span>
         </div>
       </div>
@@ -3477,10 +4333,10 @@ function renderResumeLockInBanner() {
 
   return `
     <div class="card resume-lockin-banner">
-      <div class="resume-lockin-banner__icon">🔒</div>
+      <div class="resume-lockin-banner__icon">${renderAppIcon("lock")}</div>
       <div class="resume-lockin-banner__info">
         <div class="resume-lockin-banner__title">${escapeHTML(active.title)}</div>
-        <div class="text-muted">${active.isPaused ? "⏸️ Paused" : "In progress"} · ${elapsedLabel} logged</div>
+        <div class="text-muted">${active.isPaused ? "Paused" : "In progress"} · ${elapsedLabel} logged</div>
       </div>
       <button class="btn btn-sm" id="dashboard-resume-lockin-btn">Resume</button>
     </div>
@@ -3518,7 +4374,7 @@ function renderGoalRing() {
         <p class="text-muted" style="margin: 0;">
           ${
             progress.percent >= 100
-              ? "Goal reached! 🎉 Nice work today."
+              ? "Goal reached. Nice work today."
               : `${progress.goal - progress.completed} more to hit today's goal.`
           }
         </p>
@@ -3535,7 +4391,7 @@ function renderCategoryBalanceCards() {
   const hasAny = balance.some((c) => c.count > 0);
 
   if (!hasAny) {
-    return `<p class="text-muted">Complete a challenge to see your category balance for the week.</p>`;
+    return `<p class="text-muted">Check in a habit or complete a challenge to see this week's category balance.</p>`;
   }
 
   return `
@@ -3543,8 +4399,8 @@ function renderCategoryBalanceCards() {
       ${balance
         .map(
           (c) => `
-            <div class="category-mini-card">
-              <div class="category-mini-card__icon">${c.icon}</div>
+            <div class="category-mini-card" role="group" aria-label="${c.count} completed activities in ${escapeAttribute(c.label)} this week">
+              <div class="category-mini-card__icon">${renderAppIcon(c.icon)}</div>
               <div class="category-mini-card__count">${c.count}</div>
               <div class="category-mini-card__label text-muted">${c.label}</div>
             </div>
@@ -3582,13 +4438,13 @@ function renderXpBar() {
 // Weekly View: data aggregation
 // -------------------------------------
 
-// Builds 7 day objects (Sun-Sat) for the week containing `refDate`.
+// Builds 7 day objects for the configured week containing `refDate`.
 // Each day includes challenges completed that day, plus - for today
 // only - the still-active (incomplete) challenges, so today's column
 // doubles as an actionable task list.
 function getWeekGridData(refDate) {
   const start = new Date(refDate);
-  start.setDate(refDate.getDate() - refDate.getDay()); // back up to Sunday
+  start.setDate(refDate.getDate() - getWeekOffset(refDate));
   start.setHours(0, 0, 0, 0);
 
   const todayStr = getTodayDateString();
@@ -3612,9 +4468,7 @@ function getWeekGridData(refDate) {
       (c) => !c.completed && getChallengeScheduledDate(c) === dateStr
     );
     const completedHabitsThatDay = getHabitCompletionsForDate(dateStr);
-    const eligibleHabits = getActiveHabits().filter((habit) =>
-      (habit.createdDate || (habit.createdAt || "").slice(0, 10)) <= dateStr
-    );
+    const eligibleHabits = getActiveHabits().filter((habit) => isHabitEligibleOnDate(habit, dateStr));
     const challengeXp = completedThatDay.reduce((total, challenge) => total + (Number(challenge.xpValue) || 0), 0);
 
     days.push({
@@ -3625,6 +4479,7 @@ function getWeekGridData(refDate) {
       isToday,
       isFuture: dateStr > todayStr,
       completed: completedThatDay,
+      wins: completedThatDay.length + completedHabitsThatDay.length,
       active: activeThatDay,
       habits: completedHabitsThatDay,
       habitTotal: eligibleHabits.length,
@@ -3647,9 +4502,7 @@ const CALENDAR_WEEKDAY_LABELS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"
 function renderCalendarDayDetails(dateStr) {
   const date = new Date(`${dateStr}T00:00:00`);
   const label = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" }).format(date);
-  const eligibleHabits = (state.habits || []).filter((habit) =>
-    (habit.createdDate || (habit.createdAt || "").slice(0, 10)) <= dateStr
-  );
+  const eligibleHabits = (state.habits || []).filter((habit) => isHabitEligibleOnDate(habit, dateStr));
   const completedHabits = getHabitCompletionsForDate(dateStr, state, true)
     .filter((habit) => eligibleHabits.some((eligible) => eligible.id === habit.id));
   const completedIds = new Set(completedHabits.map((habit) => habit.id));
@@ -3663,12 +4516,15 @@ function renderCalendarDayDetails(dateStr) {
   const habitXp = getHabitXpForDate(dateStr);
   const bestStreak = getOverallHabitStreakStats(state, dateStr);
   const dayStats = [
-    { value: activeHabits.length ? `${completedCount}/${activeHabits.length}` : "—", label: "habits" },
-    { value: completionPercent === null ? "—" : `${completionPercent}%`, label: "completion" },
+    { value: activeHabits.length ? `${completedCount}/${activeHabits.length}` : "0", label: "habits" },
+    { value: completionPercent === null ? dateStr > getTodayDateString() ? "○" : "0%" : `${completionPercent}%`, label: "completion" },
     ...(calendarViewMode !== "month"
       ? [{ value: habitXp + challengeXp, label: "XP earned" }]
       : []),
-    { value: bestStreak.current, label: "day streak" },
+    {
+      value: bestStreak.current > 1 ? bestStreak.current : bestStreak.current === 1 ? "Started!" : "—",
+      label: bestStreak.current > 1 ? "day streak" : bestStreak.current === 1 ? "streak started" : "streak",
+    },
   ];
   const canCheckIn = dateStr <= getTodayDateString();
   const status = dateStr > getTodayDateString()
@@ -3711,7 +4567,7 @@ function renderCalendarDayDetails(dateStr) {
           <div class="calendar-day-habit ${completedIds.has(habit.id) ? "is-complete" : ""}">
             ${!habit.archived && canCheckIn ? renderHabitCheckButton(habit, dateStr) : `<span class="calendar-day-habit__mark">${completedIds.has(habit.id) ? "✓" : "·"}</span>`}
             <span class="calendar-day-habit__info">
-              <span class="calendar-day-habit__title">${escapeHTML(habit.title)}</span>
+              <span class="calendar-day-habit__title">${escapeHTML(formatHabitTitleForDisplay(habit.title))}</span>
               ${habit.description ? `<small>${escapeHTML(habit.description)}</small>` : ""}
               ${renderHabitCategoryTag(habit.category)}
               <span class="difficulty-tag difficulty-${escapeHTML(habit.difficulty || "medium")}">${escapeHTML(getDifficultyConfig(habit.difficulty || "medium").label)}</span>
@@ -3743,9 +4599,10 @@ function renderCalendarGrid() {
   const month = calendarViewDate.getMonth();
   const cells = getCalendarGridData(year, month);
 
-  const weekdayRow = CALENDAR_WEEKDAY_LABELS.map(
-    (label) => `<div class="calendar-weekday-label">${label}</div>`
-  ).join("");
+  const weekStartDay = getWeekStartDay();
+  const weekdayRow = Array.from({ length: 7 }, (_, index) =>
+    CALENDAR_WEEKDAY_LABELS[(weekStartDay + index) % 7]
+  ).map((label) => `<div class="calendar-weekday-label">${label}</div>`).join("");
 
   const dayCells = cells
     .map((cell) => {
@@ -3767,7 +4624,9 @@ function renderCalendarGrid() {
         : cell.habitTotal === 0
         ? "no active habits"
         : `${cell.habitCount} of ${cell.habitTotal} habits completed`;
-      const completionLabel = cell.habitPercent === null ? "—" : `${cell.habitPercent}%`;
+      const completionLabel = cell.habitPercent === null
+        ? cell.habitStatus === "upcoming" ? "○" : "0"
+        : `${cell.habitPercent}%`;
       const label = `${CALENDAR_MONTH_NAMES[month]} ${cell.day}, ${year}: ${habitLabel}${cell.habitPercent === null ? "" : `, ${cell.habitPercent}% complete`}`;
       const title = `${habitLabel}${cell.habitPercent === null ? "" : ` · ${cell.habitPercent}% complete`}`;
 
@@ -3794,6 +4653,43 @@ function renderCalendarGrid() {
   `;
 }
 
+function renderCalendarYear() {
+  const year = calendarViewDate.getFullYear();
+  const today = getTodayDateString();
+  const months = Array.from({ length: 12 }, (_, month) => {
+    const monthStart = `${year}-${String(month + 1).padStart(2, "0")}-01`;
+    const isFuture = monthStart > today;
+    const summary = getCalendarMonthSummary(year, month);
+    const isSelected = calendarViewDate.getMonth() === month &&
+      calendarSelectedDate.slice(0, 4) === String(year);
+    const ariaSummary = isFuture
+      ? "upcoming"
+      : summary.completionRate === null
+      ? "no tracked habit data"
+      : `${summary.completionRate}% habit completion, ${summary.daysWithActivity} active days`;
+    return `
+      <button type="button" class="calendar-year-month ${isSelected ? "is-selected" : ""} ${isFuture ? "is-future" : ""}" data-calendar-month="${year}-${String(month + 1).padStart(2, "0")}" aria-label="View ${CALENDAR_MONTH_NAMES[month]} ${year}, ${ariaSummary}">
+        <span class="calendar-year-month__name">${CALENDAR_MONTH_NAMES[month]}</span>
+        <strong>${isFuture ? "—" : summary.completionRate === null ? "—" : `${summary.completionRate}%`}</strong>
+        <span class="calendar-year-month__activity">${isFuture ? "Upcoming" : `${summary.daysWithActivity} active days`}</span>
+        <span class="calendar-year-month__track" aria-hidden="true"><span style="width:${isFuture ? 0 : summary.completionRate ?? 0}%"></span></span>
+      </button>
+    `;
+  }).join("");
+
+  return `
+    <section class="card calendar-year-view" aria-label="Yearly habit overview">
+      <div class="calendar-header">
+        <button type="button" class="calendar-nav-btn" data-calendar-year-offset="-1" aria-label="Previous year">‹</button>
+        <span class="calendar-month-label">${year}</span>
+        <button type="button" class="calendar-nav-btn" data-calendar-year-offset="1" aria-label="Next year">›</button>
+        <button type="button" class="btn-secondary btn-sm" id="calendar-today-btn">Today</button>
+      </div>
+      <div class="calendar-year-grid">${months}</div>
+    </section>
+  `;
+}
+
 function renderCalendarMonthInsights() {
   const year = calendarViewDate.getFullYear();
   const month = calendarViewDate.getMonth();
@@ -3802,6 +4698,12 @@ function renderCalendarMonthInsights() {
     ? new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" })
       .format(new Date(`${summary.bestDay.date}T00:00:00`))
     : "No activity yet";
+  const bestRunStat = summary.bestRun > 1
+    ? `<div><strong>${summary.bestRun}</strong><span>best daily run</span></div>`
+    : "";
+  const longestRunSummary = summary.bestRun > 1
+    ? ` Longest run: ${summary.bestRun} consecutive days.`
+    : "";
 
   return `
     <section class="card calendar-month-insights" aria-label="${CALENDAR_MONTH_NAMES[month]} activity summary">
@@ -3812,15 +4714,15 @@ function renderCalendarMonthInsights() {
         </div>
         <p class="text-muted">${summary.hasTrackedDates ? `${summary.daysWithActivity} active day${summary.daysWithActivity === 1 ? "" : "s"}` : "No tracked days yet"}</p>
       </div>
-      <div class="calendar-month-insights__stats">
+      <div class="calendar-month-insights__stats ${summary.bestRun > 1 ? "" : "is-three-stats"}">
         <div><strong>${summary.completionRate === null ? "—" : `${summary.completionRate}%`}</strong><span>habit completion</span></div>
         <div><strong>${summary.habitCheckIns}</strong><span>habit check-ins</span></div>
         <div><strong>${summary.daysWithActivity}</strong><span>active days</span></div>
-        <div><strong>${summary.bestRun}</strong><span>best daily run</span></div>
+        ${bestRunStat}
       </div>
       <p class="calendar-month-insights__best text-muted">
         ${summary.bestDay
-          ? `Most check-ins: <strong>${bestDayLabel}</strong> with ${summary.bestDay.count} completed habit${summary.bestDay.count === 1 ? "" : "s"}. Longest run: ${summary.bestRun} consecutive day${summary.bestRun === 1 ? "" : "s"}.`
+          ? `Most check-ins: <strong>${bestDayLabel}</strong> with ${summary.bestDay.count} completed habit${summary.bestDay.count === 1 ? "" : "s"}.${longestRunSummary}`
           : "Check in to a habit to start building your monthly activity history."}
       </p>
     </section>
@@ -3859,21 +4761,21 @@ function renderWeekDayCard(day) {
   const isEmpty = day.active.length === 0 && day.completed.length === 0;
 
   return `
-    <div class="week-day-card ${day.isToday ? "is-today" : ""} ${day.isFuture ? "is-future" : ""} ${day.dateStr === calendarSelectedDate ? "is-selected" : ""}" data-date="${day.dateStr}" role="button" tabindex="0" aria-pressed="${day.dateStr === calendarSelectedDate}" aria-label="${day.dayLabel}, ${day.monthLabel} ${day.dayNumber}: ${day.habits.length} of ${day.habitTotal} habits, ${day.completed.length} challenges, ${day.xp} XP">
+    <div class="week-day-card ${day.isToday ? "is-today" : ""} ${day.isFuture ? "is-future" : ""} ${day.dateStr === calendarSelectedDate ? "is-selected" : ""}" data-date="${day.dateStr}" role="button" tabindex="0" aria-pressed="${day.dateStr === calendarSelectedDate}" aria-label="${day.dayLabel}, ${day.monthLabel} ${day.dayNumber}: ${day.wins} total wins, including ${day.habits.length} habits and ${day.completed.length} challenges, ${day.xp} XP">
       <div class="week-day-header">
         <span class="week-day-label">${day.dayLabel}</span>
         <span class="week-day-number">${day.dayNumber}</span>
       </div>
       <div class="week-day-summary">
         <span>${day.habits.length}/${day.habitTotal} habits</span>
-        <span>${day.completed.length} wins</span>
+        <span>${day.wins} wins</span>
         <strong>${day.xp} XP</strong>
       </div>
       <div class="week-day-chips">
         ${day.habits.length ? `<span class="week-habit-count" aria-label="${day.habits.length} habits completed">${day.habits.length} habit${day.habits.length === 1 ? "" : "s"}</span>` : ""}
         ${activeChips}
         ${completedChips}
-        ${isEmpty && day.habits.length === 0 ? `<div class="week-day-empty text-muted">-</div>` : ""}
+        ${isEmpty && day.habits.length === 0 ? `<div class="week-day-empty text-muted" aria-label="No wins">○</div>` : ""}
       </div>
     </div>
   `;
@@ -3908,18 +4810,27 @@ function renderWeeklyView() {
 function renderHabitCheckButton(habit, dateStr) {
   const isComplete = Array.isArray(habit.completedDates) && habit.completedDates.includes(dateStr);
   const isFuture = dateStr > getTodayDateString();
+  const createdDate = habit.createdDate || (habit.createdAt || "").slice(0, 10);
+  const isBeforeHabitCreated = Boolean(createdDate && dateStr < createdDate);
+  const isPastLocked = dateStr < getTodayDateString() && !state.preferences.allowPastHabitEdits;
+  const isBeforeHabitCreatedLocked = isBeforeHabitCreated && !state.preferences.allowPastHabitEdits;
+  const isUnavailable = isFuture || isPastLocked || isBeforeHabitCreatedLocked;
   const dateLabel = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" })
     .format(new Date(`${dateStr}T00:00:00`));
+  const label = isUnavailable
+    ? `Turn on Edit past habits in Settings to check ${escapeHTML(formatHabitTitleForDisplay(habit.title))} for ${dateLabel}`
+    : `${isComplete ? "Uncheck" : "Complete"} ${escapeHTML(formatHabitTitleForDisplay(habit.title))} for ${dateLabel}`;
 
   return `
     <button
       type="button"
-      class="habit-check ${isComplete ? "is-complete" : ""}"
+      class="habit-check ${isComplete ? "is-complete" : ""} ${isUnavailable && !isFuture ? "is-past-locked" : ""}"
       data-habit-toggle
       data-habit-id="${escapeHTML(habit.id)}"
       data-habit-date="${dateStr}"
       aria-pressed="${isComplete}"
-      aria-label="${isComplete ? "Uncheck" : "Complete"} ${escapeHTML(habit.title)} for ${dateLabel}"
+      aria-label="${label}"
+      ${!isFuture && isUnavailable ? `aria-disabled="true" title="Go to Settings to turn on Edit past habits"` : ""}
       ${isFuture ? "disabled" : ""}
     ><span aria-hidden="true">${isComplete ? "✓" : ""}</span></button>
   `;
@@ -3950,7 +4861,7 @@ function renderDayDetailRow(challenge, isCompleted) {
       <span class="day-detail-row__title">${isCompleted ? "✓ " : ""}${escapeHTML(challenge.title)}</span>
       <div class="day-detail-row__tags">
         <span class="difficulty-tag difficulty-${difficulty}">${getDifficultyConfig(difficulty).label}</span>
-        <span class="category-tag">${category.icon} ${category.label}</span>
+        <span class="category-tag">${renderAppIcon(category.icon)} ${category.label}</span>
       </div>
       <span class="day-detail-row__xp">${isCompleted ? "+" : ""}${challenge.xpValue} XP</span>
     </div>
@@ -3988,7 +4899,7 @@ function renderDayDetailModal() {
                         const entry = (state.habitXpLedger || []).find((item) => item.habitId === habit.id && item.date === dayDetailDate);
                         return `
                           <div class="day-detail-row">
-                            <span class="day-detail-row__title">✓ ${escapeHTML(habit.title)}</span>
+                            <span class="day-detail-row__title">✓ ${escapeHTML(formatHabitTitleForDisplay(habit.title))}</span>
                             <span class="day-detail-row__xp">${entry ? `+${entry.amount} XP` : "XP already awarded"}</span>
                           </div>
                         `;
@@ -4024,12 +4935,403 @@ function renderDayDetailModal() {
   `;
 }
 
+const HABIT_TEMPLATES = [
+  {
+    id: "balanced-foundations",
+    label: "Balanced daily foundations",
+    stage: "EVERYDAY",
+    description: "A steady mix of health, learning, and reflection.",
+    recommended: true,
+    habits: [
+      { title: "Get at least 7 hours of sleep 😴", description: "Check this off after a night with seven or more hours of sleep.", category: "health", difficulty: "medium" },
+      { title: "Move for 30 minutes 🚶", description: "A brisk walk, workout, sport, or other movement all count.", category: "health", difficulty: "medium" },
+      { title: "Eat one balanced meal 🥗", description: "Include a protein source and fruit or vegetables in one meal.", category: "health", difficulty: "medium" },
+      { title: "Drink water with each main meal 💧", description: "Use meals as a simple reminder to hydrate throughout the day.", category: "health", difficulty: "easy" },
+      { title: "Read or recite Quran for 10 minutes 📖", description: "A short, uninterrupted daily reading or recitation.", category: "personal", difficulty: "medium" },
+      { title: "Complete one 45-minute learning block 🎯", description: "Choose one subject and work without switching tasks.", category: "learning", difficulty: "medium" },
+      { title: "Keep social media under 2 hours 📵", description: "Use your device's screen-time report to check the daily total.", category: "general", difficulty: "medium" },
+      { title: "Choose tomorrow's top priority ✍️", description: "Write down the one task you want to start with tomorrow.", category: "work", difficulty: "easy" },
+      { title: "Keep one 20-minute screen-free wind-down 🌙", description: "Make the last part of the day quieter and easier to settle into.", category: "health", difficulty: "easy" },
+      { title: "Write one sentence about today's progress 🧠", description: "Capture one thing you learned, finished, or want to remember.", category: "personal", difficulty: "easy" },
+    ],
+  },
+  {
+    id: "low-friction-starter",
+    label: "Low-Friction Starter Day",
+    stage: "EASY START",
+    description: "Five small actions to get a good day moving.",
+    habits: [
+      { title: "Drink water right after waking 🥤", description: "Have a glass of water when you start your day.", category: "health", difficulty: "easy" },
+      { title: "Complete 1 important task ✅", description: "Choose one useful task and finish it before adding more.", category: "work", difficulty: "medium" },
+      { title: "Read or watch educational content (20 mins) 📚", description: "Spend twenty minutes learning something you care about.", category: "learning", difficulty: "easy" },
+      { title: "15-minute walk outside 🌤️", description: "Take an easy walk outdoors at a pace that suits you.", category: "health", difficulty: "easy" },
+      { title: "Reflect on 1 win today ✍️", description: "Write down one thing that went well today.", category: "personal", difficulty: "easy" },
+    ],
+  },
+  {
+    id: "student-campus-balance",
+    label: "The Student & Campus Balance",
+    stage: "STUDENT LIFE",
+    description: "A practical rhythm for classes, study, movement, and campus life.",
+    habits: [
+      { title: "Wake up before 7:00 AM ⏰", description: "Start the day before seven when your schedule allows.", category: "health", difficulty: "medium" },
+      { title: "Attend all classes / lectures 🎓", description: "Show up for the classes on today's schedule.", category: "learning", difficulty: "medium" },
+      { title: "Revise today's notes (1 hr) 📝", description: "Review today's lecture notes for one focused hour.", category: "learning", difficulty: "hard" },
+      { title: "Walk 600+ steps 🚶", description: "Take a short walk between classes or during a break.", category: "health", difficulty: "easy" },
+      { title: "No late-night scrolling 📵", description: "Put social apps away before your planned bedtime.", category: "general", difficulty: "medium" },
+      { title: "Tidy desk & pack bag 🎒", description: "Set up your study space and pack what you need for tomorrow.", category: "work", difficulty: "easy" },
+    ],
+  },
+  {
+    id: "remote-worker-setup",
+    label: "The 9-to-5 & Remote Worker Setup",
+    stage: "WORKDAY",
+    description: "Balance focused work with movement, meals, reading, and money habits.",
+    habits: [
+      { title: "Finish top 3 work priorities 🎯", description: "Complete the three most important outcomes for today.", category: "work", difficulty: "hard" },
+      { title: "Zero phone during deep work 🔕", description: "Keep your phone out of reach during a focus block.", category: "work", difficulty: "medium" },
+      { title: "Cook or eat homemade food 🍲", description: "Have a meal prepared at home today.", category: "health", difficulty: "medium" },
+      { title: "Stretch or workout 20 mins 🧘", description: "Take twenty minutes for stretching or exercise.", category: "health", difficulty: "medium" },
+      { title: "Read 15 pages 📖", description: "Read fifteen pages of a book or long-form material.", category: "learning", difficulty: "medium" },
+      { title: "Track today's spending 💸", description: "Record the money you spent today.", category: "personal", difficulty: "easy" },
+    ],
+  },
+  {
+    id: "builder-hustler-routine",
+    label: "The Builder & Hustler Routine",
+    stage: "BUILD MODE",
+    description: "Make progress on focused work, learning, health, and tomorrow's plan.",
+    habits: [
+      { title: "Deep work / coding (2 hrs) 💻", description: "Set aside two focused hours for building or coding.", category: "work", difficulty: "hard" },
+      { title: "Push 1 project update 🚀", description: "Ship or share one concrete project update.", category: "work", difficulty: "medium" },
+      { title: "Learn something new (30 mins) 🧠", description: "Spend thirty minutes learning a useful skill or concept.", category: "learning", difficulty: "medium" },
+      { title: "Drink 3L water 💧", description: "Track your water through the day and adapt to your needs.", category: "health", difficulty: "hard" },
+      { title: "Home workout / pushups 💪", description: "Complete a home workout or a set of pushups suited to you.", category: "health", difficulty: "medium" },
+      { title: "No junk food or soda 🚫", description: "Choose meals and drinks without junk food or soda today.", category: "health", difficulty: "medium" },
+      { title: "Write tomorrow's checklist 📋", description: "List the tasks you want to pick up tomorrow.", category: "work", difficulty: "easy" },
+    ],
+  },
+  {
+    id: "clean-reset-discipline",
+    label: "The Clean Reset & Discipline Pack",
+    stage: "RESET",
+    description: "Reset your space, attention, and daily rhythm with six clear actions.",
+    habits: [
+      { title: "Sleep before 11:30 PM 😴", description: "Aim to be in bed before half past eleven.", category: "health", difficulty: "medium" },
+      { title: "Morning walk 🚶", description: "Get outside for a walk early in the day.", category: "health", difficulty: "easy" },
+      { title: "Clean room & make bed 🛏️", description: "Reset your room and make your bed.", category: "personal", difficulty: "easy" },
+      { title: "Work / study 2 hrs uninterrupted ⏳", description: "Complete a two-hour block without switching tasks.", category: "work", difficulty: "hard" },
+      { title: "Social media ≤ 60 mins 📱", description: "Keep today's social media use to an hour or less.", category: "general", difficulty: "medium" },
+      { title: "Eat fruits or vegetables 🥗", description: "Include fruit or vegetables in a meal or snack.", category: "health", difficulty: "easy" },
+    ],
+  },
+];
+
+function getOrderedHabitTemplates() {
+  return [...HABIT_TEMPLATES].sort((left, right) => {
+    const priority = (template) => template.id === "low-friction-starter"
+      ? 0
+      : template.recommended ? 1 : 2;
+    return priority(left) - priority(right);
+  });
+}
+
+function getActiveHabitTemplateIds() {
+  const activeHabits = getActiveHabits();
+  const knownIds = new Set(HABIT_TEMPLATES.map((template) => template.id));
+  const activeIds = new Set(activeHabits.flatMap((habit) =>
+    Array.isArray(habit.templateIds) ? habit.templateIds.filter((id) => knownIds.has(id)) : []
+  ));
+  HABIT_TEMPLATES.forEach((template) => {
+    const titles = new Set(template.habits.map((habit) => habit.title.trim().toLowerCase()));
+    if ([...titles].every((title) =>
+      activeHabits.some((habit) => habit.title.trim().toLowerCase() === title)
+    )) {
+      activeIds.add(template.id);
+    }
+  });
+  return [...activeIds];
+}
+
+function getHabitTemplateMatchCount(template) {
+  const activeHabits = getActiveHabits();
+  const titleMatches = template.habits.filter((templateHabit) => {
+    const title = templateHabit.title.trim().toLowerCase();
+    return activeHabits.some((habit) => habit.title.trim().toLowerCase() === title);
+  }).length;
+  const linkedHabits = activeHabits.filter((habit) =>
+    Array.isArray(habit.templateIds) && habit.templateIds.includes(template.id)
+  ).length;
+  return Math.max(titleMatches, Math.min(template.habits.length, linkedHabits));
+}
+
+function addHabitTemplateSource(habit, templateId) {
+  const sources = Array.isArray(habit.templateIds) ? habit.templateIds : [];
+  habit.templateIds = [...new Set([...sources, templateId])];
+}
+
+function applyHabitTemplate(template, mode = "merge") {
+  const previousTemplateIds = mode === "replace"
+    ? getActiveHabitTemplateIds().filter((id) => id !== template.id)
+    : [];
+  const previousTemplates = HABIT_TEMPLATES.filter((item) => previousTemplateIds.includes(item.id));
+
+  previousTemplates.forEach((previousTemplate) => {
+    const previousTitles = new Set(previousTemplate.habits.map((habit) =>
+      habit.title.trim().toLowerCase()
+    ));
+    getActiveHabits().forEach((habit) => {
+      if (previousTitles.has(habit.title.trim().toLowerCase())) {
+        addHabitTemplateSource(habit, previousTemplate.id);
+      }
+    });
+  });
+
+  let addedCount = 0;
+  const failures = [];
+  template.habits.forEach((templateHabit) => {
+    const title = templateHabit.title.trim().toLowerCase();
+    const existing = state.habits.find((habit) => habit.title.trim().toLowerCase() === title);
+    if (existing) {
+      existing.archived = false;
+      addHabitTemplateSource(existing, template.id);
+      return;
+    }
+    const result = addHabit(
+      templateHabit.title,
+      templateHabit.description,
+      templateHabit.difficulty,
+      templateHabit.category,
+      template.id
+    );
+    if (result.ok) addedCount += 1;
+    else failures.push(result.error);
+  });
+
+  previousTemplateIds.forEach((id) => {
+    state.habits.forEach((habit) => {
+      if (!Array.isArray(habit.templateIds) || !habit.templateIds.includes(id)) return;
+      habit.templateIds = habit.templateIds.filter((sourceId) => sourceId !== id);
+      if (!habit.templateIds.length) habit.archived = true;
+    });
+  });
+
+  saveState();
+  return {
+    addedCount,
+    readyCount: getHabitTemplateMatchCount(template),
+    failures,
+    replaced: previousTemplateIds.length > 0,
+  };
+}
+
+function renderHabitTemplatePreview(template) {
+  const activeTemplateIds = getActiveHabitTemplateIds();
+  const isActive = activeTemplateIds.includes(template.id);
+  const readyCount = getHabitTemplateMatchCount(template);
+  const isComplete = isActive && readyCount === template.habits.length;
+  return `
+    <button type="button" class="habit-template-back" data-template-back>
+      <span aria-hidden="true">←</span> All routines
+    </button>
+    <div class="habit-template-preview__header">
+      <div>
+        ${template.recommended ? `<span class="habit-template-recommended">Recommended</span>` : ""}
+        ${isActive ? `<span class="habit-template-active">On now</span>` : ""}
+        <span class="habit-template-preview__stage">${escapeHTML(template.stage)}</span>
+        <h3 id="habit-template-preview-title">${escapeHTML(template.label)}</h3>
+        <p>${escapeHTML(template.description)}</p>
+      </div>
+      <span class="habit-template-preview__count">${template.habits.length}<small>habits</small></span>
+    </div>
+    ${isActive ? `<p class="habit-template-current" role="status">${isComplete
+      ? "This routine is on. Your habits and progress are ready."
+      : `${readyCount} of ${template.habits.length} habits are already active.`}</p>` : ""}
+    <ul class="habit-template-preview__list" aria-label="${escapeAttribute(`${template.label} habits`)}">
+      ${template.habits.map((habit, index) => `
+        <li>
+          <span class="habit-template-preview__number">${String(index + 1).padStart(2, "0")}</span>
+          <strong>${escapeHTML(formatHabitTitleForDisplay(habit.title))}</strong>
+        </li>
+      `).join("")}
+    </ul>
+    <p class="habit-template-dialog__error" data-template-error role="alert" aria-live="polite"></p>
+    <div class="habit-template-preview__actions">
+      <button type="button" class="btn" data-add-habit-template="${escapeAttribute(template.id)}" ${isComplete ? "disabled" : ""}>
+        ${isComplete ? "Routine is on" : isActive ? "Add missing habits" : "Add this routine"}
+        ${isComplete ? "" : `<span aria-hidden="true">→</span>`}
+      </button>
+    </div>
+  `;
+}
+
+function renderHabitTemplateConflict(template, currentTemplates) {
+  const names = currentTemplates.map((item) => item.label).join(", ");
+  return `
+    <section class="habit-template-conflict" data-template-conflict="${escapeAttribute(template.id)}" role="alertdialog" aria-labelledby="habit-template-conflict-title" aria-describedby="habit-template-conflict-copy">
+      <span class="habit-template-conflict__eyebrow">ROUTINE ALREADY ON</span>
+      <h3 id="habit-template-conflict-title">Choose before adding another</h3>
+      <p class="habit-template-conflict__current">${escapeHTML(names)}</p>
+      <p id="habit-template-conflict-copy">Add <strong>${escapeHTML(template.label)}</strong> alongside it, or use only the new routine.</p>
+      <p class="habit-template-dialog__error" data-template-error role="alert" aria-live="polite"></p>
+      <div class="habit-template-conflict__actions">
+        <button type="button" class="btn" data-template-merge>Merge routines</button>
+        <button type="button" class="btn-secondary" data-template-replace>Use only this</button>
+      </div>
+      <p class="habit-template-conflict__hint">Merge keeps both. “Use only this” archives the current template habits and keeps their progress. Your custom habits stay untouched.</p>
+      <button type="button" class="habit-template-conflict__cancel" data-template-cancel>Cancel</button>
+    </section>
+  `;
+}
+
+function renderHabitTemplateMobileCard(template, activeTemplateIds) {
+  const isActive = activeTemplateIds.includes(template.id);
+  const isComplete = isActive && getHabitTemplateMatchCount(template) === template.habits.length;
+  return `
+    <article class="habit-template-mobile-card" data-template-card="${escapeAttribute(template.id)}">
+      <div class="habit-template-mobile-card__heading">
+        <div class="habit-template-mobile-card__title">
+          <h3>${escapeHTML(template.label)}</h3>
+          <span>${escapeHTML(template.stage)} · ${template.habits.length} habits</span>
+        </div>
+        <div class="habit-template-choice__badges">
+          ${template.id === "low-friction-starter" ? `<span class="habit-template-choice__badge">Easy start</span>` : ""}
+          ${template.recommended ? `<span class="habit-template-choice__badge is-recommended">Recommended</span>` : ""}
+          ${isActive ? `<span class="habit-template-choice__badge is-active">On now</span>` : ""}
+        </div>
+      </div>
+      <p class="habit-template-mobile-card__description">${escapeHTML(template.description)}</p>
+      <ul class="habit-template-mobile-card__habits" aria-label="${escapeAttribute(`${template.label} habits`)}">
+        ${template.habits.map((habit, index) => `
+          <li><span>${String(index + 1).padStart(2, "0")}</span><strong>${escapeHTML(formatHabitTitleForDisplay(habit.title))}</strong></li>
+        `).join("")}
+      </ul>
+      <p class="habit-template-dialog__error" data-template-error role="alert" aria-live="polite"></p>
+      <div class="habit-template-mobile-card__actions">
+        <button type="button" class="btn" data-add-habit-template="${escapeAttribute(template.id)}" ${isComplete ? "disabled" : ""}>
+          ${isComplete ? "Routine is on" : isActive ? "Add missing habits" : "Use this routine"}
+        </button>
+      </div>
+      <div class="habit-template-mobile-card__conflict" data-template-conflict-slot="${escapeAttribute(template.id)}" hidden></div>
+    </article>
+  `;
+}
+
+function renderHabitTemplateDialog(selectedTemplateId = "low-friction-starter") {
+  const orderedTemplates = getOrderedHabitTemplates();
+  const selectedTemplate = orderedTemplates.find((template) => template.id === selectedTemplateId) || orderedTemplates[0];
+  const activeTemplateIds = getActiveHabitTemplateIds();
+  const activeTemplates = orderedTemplates.filter((template) => activeTemplateIds.includes(template.id));
+  return `
+    <dialog class="habit-template-dialog" id="habit-template-dialog" aria-labelledby="habit-template-dialog-title">
+      <div class="habit-template-dialog__content">
+        <header class="habit-template-dialog__header">
+          <div>
+            <p class="dashboard-section__eyebrow">HABIT TEMPLATES</p>
+            <h2 id="habit-template-dialog-title">Choose a routine</h2>
+            <p>Start small, preview the habits, and make the routine yours.</p>
+            ${activeTemplates.length ? `
+              <p class="habit-template-current-banner" role="status">
+                <span>ON NOW</span>
+                <strong>${activeTemplates.map((template) => escapeHTML(template.label)).join(", ")}</strong>
+                <small>We’ll ask before adding another routine.</small>
+              </p>
+            ` : ""}
+          </div>
+          <button type="button" class="habit-template-dialog__close" data-close-habit-templates aria-label="Close habit templates" autofocus>×</button>
+        </header>
+        <div class="habit-template-dialog__body">
+          <div class="habit-template-dialog__choices" role="group" aria-label="Choose a habit template">
+            ${orderedTemplates.map((template) => `
+              <button
+                type="button"
+                class="habit-template-choice ${template.id === selectedTemplate.id ? "is-selected" : ""}"
+                data-template-choice="${escapeAttribute(template.id)}"
+                aria-pressed="${template.id === selectedTemplate.id}"
+              >
+                <span class="habit-template-choice__topline">
+                  <strong>${escapeHTML(template.label)}</strong>
+                  <span class="habit-template-choice__badges">
+                    ${template.id === "low-friction-starter" ? `<span class="habit-template-choice__badge">Easy start</span>` : ""}
+                    ${template.recommended ? `<span class="habit-template-choice__badge is-recommended">Recommended</span>` : ""}
+                    ${activeTemplateIds.includes(template.id) ? `<span class="habit-template-choice__badge is-active">On now</span>` : ""}
+                  </span>
+                </span>
+                <span class="habit-template-choice__meta">${escapeHTML(template.stage)} · ${template.habits.length} habits</span>
+                <span class="habit-template-choice__description">${escapeHTML(template.description)}</span>
+              </button>
+            `).join("")}
+          </div>
+          <section class="habit-template-preview" id="habit-template-preview" aria-live="polite">
+            ${renderHabitTemplatePreview(selectedTemplate)}
+          </section>
+        </div>
+        <div class="habit-template-mobile-list" aria-label="Habit templates">
+          ${orderedTemplates.map((template) => renderHabitTemplateMobileCard(template, activeTemplateIds)).join("")}
+        </div>
+      </div>
+    </dialog>
+  `;
+}
+
+function getHabitAnalyticsPeriodLabel(period, date) {
+  if (period === "year") return String(date.getFullYear());
+  if (period === "month") {
+    return new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric" }).format(date);
+  }
+  if (period === "week") {
+    const start = new Date(date);
+    start.setDate(start.getDate() - getWeekOffset(start));
+    const end = new Date(start);
+    end.setDate(end.getDate() + 6);
+    const includeYear = start.getFullYear() !== end.getFullYear() || end.getFullYear() !== new Date().getFullYear();
+    const format = (value) => new Intl.DateTimeFormat(undefined, {
+      month: "short",
+      day: "numeric",
+      ...(includeYear ? { year: "numeric" } : {}),
+    }).format(value);
+    return `${format(start)} – ${format(end)}`;
+  }
+  return new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric", year: "numeric" }).format(date);
+}
+
+function getHabitMonthWeeks(referenceDate, habits) {
+  const year = referenceDate.getFullYear();
+  const month = referenceDate.getMonth();
+  const monthStart = `${year}-${String(month + 1).padStart(2, "0")}-01`;
+  const monthEnd = `${year}-${String(month + 1).padStart(2, "0")}-${String(new Date(year, month + 1, 0).getDate()).padStart(2, "0")}`;
+  const firstWeekStart = addDaysToDateString(monthStart, -getWeekOffset(new Date(`${monthStart}T00:00:00`)));
+  const weeks = [];
+
+  for (let weekStart = firstWeekStart; weekStart <= monthEnd; weekStart = addDaysToDateString(weekStart, 7)) {
+    const weekEnd = addDaysToDateString(weekStart, 6);
+    const startDate = weekStart < monthStart ? monthStart : weekStart;
+    const isFuture = startDate > getTodayDateString();
+    const rate = isFuture
+      ? { expected: 0, completed: 0, percent: null }
+      : getFixedHabitPeriodCompletionRate(habits, weekStart, weekEnd, true);
+    const startLabel = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" })
+      .format(new Date(`${weekStart}T00:00:00`));
+    const endLabel = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" })
+      .format(new Date(`${weekEnd}T00:00:00`));
+    weeks.push({
+      weekStart,
+      label: `${startLabel} – ${endLabel}`,
+      percent: rate.percent,
+      completed: rate.completed,
+      expected: rate.expected,
+      isFuture,
+    });
+  }
+  return weeks;
+}
+
 function renderHabitTracker() {
   const habits = getActiveHabits();
   const archivedHabits = (state.habits || []).filter((habit) => habit.archived);
   const habitPendingDeletion = state.habits.find((habit) => habit.id === confirmingHabitDeleteId);
   const pendingCheckInCount = getHabitCheckInCount(habitPendingDeletion);
-  const days = getWeekGridData(weekViewDate);
+  const days = getWeekGridData(habitWeekViewDate);
   const today = getTodayDateString();
   const checkedThisWeek = habits.reduce(
     (total, habit) => total + days.filter((day) => day.dateStr <= today &&
@@ -4037,12 +5339,36 @@ function renderHabitTracker() {
     ).length,
     0
   );
-  const possibleCheckIns = habits.length * days.length;
+  const possibleCheckIns = habits.reduce((total, habit) => {
+    return total + days.filter((day) => isHabitEligibleOnDate(habit, day.dateStr)).length;
+  }, 0);
   const progress = possibleCheckIns ? Math.round((checkedThisWeek / possibleCheckIns) * 100) : 0;
-  const firstDay = days[0];
-  const lastDay = days[6];
+  const habitWeekLabel = getHabitAnalyticsPeriodLabel("week", habitWeekViewDate);
+  const selectedHabitWeekStart = addDaysToDateString(
+    formatLocalDateString(habitWeekViewDate),
+    -getWeekOffset(habitWeekViewDate)
+  );
+  const currentHabitWeekStart = addDaysToDateString(
+    getTodayDateString(),
+    -getWeekOffset(new Date(`${getTodayDateString()}T00:00:00`))
+  );
+  const isCurrentHabitWeek = selectedHabitWeekStart === currentHabitWeekStart;
   const todayStr = getTodayDateString();
-  const analytics = getHabitAnalytics(habitAnalyticsPeriod);
+  const analytics = getHabitAnalytics(habitAnalyticsPeriod, habitAnalyticsDate);
+  const analyticsRangeLabel = getHabitAnalyticsPeriodLabel(habitAnalyticsPeriod, habitAnalyticsDate);
+  const currentStreakValue = analytics.currentStreak > 1
+    ? analytics.currentStreak
+    : analytics.currentStreak === 1 ? "Started!" : "Start today";
+  const currentStreakLabel = analytics.currentStreak > 1
+    ? "current day streak"
+    : analytics.currentStreak === 1 ? "Keep it going!" : "Build your streak";
+  const monthWeeks = habitAnalyticsPeriod === "month"
+    ? getHabitMonthWeeks(habitAnalyticsDate, habits)
+    : [];
+  const selectedAnalyticsDate = formatLocalDateString(habitAnalyticsDate);
+  const habitsForSelectedDay = (state.habits || []).filter((habit) =>
+    !habit.archived && isHabitEligibleOnDate(habit, selectedAnalyticsDate)
+  );
   const difficultyOptions = (selected, name = "difficulty") => `
     <fieldset class="habit-choice-field">
       <legend>Effort</legend>
@@ -4066,7 +5392,7 @@ function renderHabitTracker() {
           return `
             <label class="habit-choice habit-choice--category">
               <input type="radio" name="${name}" value="${categoryId}" ${getHabitCategoryId(selected) === categoryId ? "checked" : ""} required>
-              <span class="habit-choice__icon" aria-hidden="true">${category.icon}</span>
+              <span class="habit-choice__icon" aria-hidden="true">${renderAppIcon(category.icon)}</span>
               <span class="habit-choice__name">${escapeHTML(category.label)}</span>
             </label>
           `;
@@ -4074,20 +5400,37 @@ function renderHabitTracker() {
       </div>
     </fieldset>
   `;
-  const renderHabitManagerRow = (habit, isArchived = false) => {
+  const renderHabitManagerRow = (habit, isArchived = false, orderIndex = 0, itemCount = 0) => {
     const stats = getHabitCompletionRate([habit], habit.createdDate || (habit.createdAt || "").slice(0, 10), getTodayDateString());
     const streak = getHabitStreakStats(habit);
     const isEditing = editingHabitId === habit.id;
     const isCompleteToday = Array.isArray(habit.completedDates) && habit.completedDates.includes(todayStr);
     const difficulty = habit.difficulty || "medium";
+    const streakLabel = streak.current > 1
+      ? `${streak.current} day streak`
+      : streak.current === 1 ? "Streak started" : "Start today";
+    const bestStreakLabel = streak.longest > 1 ? ` · ${streak.longest} best` : "";
     return `
       <tr class="habit-manager-table__row ${isArchived ? "is-archived" : ""}" data-habit-card="${escapeHTML(habit.id)}">
         <td class="habit-manager-table__check" data-label="Today">
-          <input type="checkbox" class="habit-manager-table__checkbox" data-habit-toggle data-habit-id="${escapeHTML(habit.id)}" data-habit-date="${todayStr}" aria-label="${isCompleteToday ? "Uncheck" : "Check off"} ${escapeHTML(habit.title)} for today" ${isCompleteToday ? "checked" : ""} ${isArchived ? "disabled" : ""}>
+          <input type="checkbox" class="habit-manager-table__checkbox" data-habit-toggle data-habit-id="${escapeHTML(habit.id)}" data-habit-date="${todayStr}" aria-label="${isCompleteToday ? "Uncheck" : "Check off"} ${escapeHTML(formatHabitTitleForDisplay(habit.title))} for today" ${isCompleteToday ? "checked" : ""} ${isArchived ? "disabled" : ""}>
         </td>
         <td class="habit-manager-table__identity" data-label="Habit">
-          <strong>${escapeHTML(habit.title)}</strong>
-          ${habit.description ? `<small>${escapeHTML(habit.description)}</small>` : ""}
+          <div class="habit-manager-identity">
+            ${!isArchived ? `
+              <span class="habit-order-tools">
+                <button type="button" class="habit-order-handle" data-habit-drag-handle="${escapeAttribute(habit.id)}" aria-label="Drag to reorder ${escapeAttribute(formatHabitTitleForDisplay(habit.title))}" title="Drag to reorder"><span aria-hidden="true">⠿</span><small>Drag</small></button>
+                <span>
+                  <button type="button" class="habit-order-button" data-habit-move="up" data-habit-id="${escapeAttribute(habit.id)}" aria-label="Move ${escapeAttribute(formatHabitTitleForDisplay(habit.title))} up" title="Move up" ${orderIndex === 0 ? "disabled" : ""}>↑</button>
+                  <button type="button" class="habit-order-button" data-habit-move="down" data-habit-id="${escapeAttribute(habit.id)}" aria-label="Move ${escapeAttribute(formatHabitTitleForDisplay(habit.title))} down" title="Move down" ${orderIndex === itemCount - 1 ? "disabled" : ""}>↓</button>
+                </span>
+              </span>
+            ` : ""}
+            <span class="habit-manager-identity__copy">
+              <strong>${escapeHTML(formatHabitTitleForDisplay(habit.title))}</strong>
+              ${habit.description ? `<small>${escapeHTML(habit.description)}</small>` : ""}
+            </span>
+          </div>
         </td>
         <td class="habit-manager-table__category" data-label="Category">${renderHabitCategoryTag(habit.category)}</td>
         <td class="habit-manager-table__difficulty" data-label="Difficulty">
@@ -4095,14 +5438,14 @@ function renderHabitTracker() {
           <small>+${CONFIG.HABIT_XP_REWARDS[difficulty] || CONFIG.HABIT_XP_REWARDS.medium} XP</small>
         </td>
         <td class="habit-manager-table__progress" data-label="Progress">
-          <strong>${streak.current} day streak</strong>
-          <small>${stats.completed} check-ins · ${stats.percent}% · ${streak.longest} best</small>
+          <strong>${streakLabel}</strong>
+          <small>${stats.completed} check-ins · ${stats.percent}%${bestStreakLabel}</small>
         </td>
         <td class="habit-manager-table__actions" data-label="Actions">
           <button type="button" class="btn-secondary btn-sm" data-habit-edit="${escapeHTML(habit.id)}">${isEditing ? "Close" : "Edit"}</button>
           ${isArchived
-            ? `<button type="button" class="btn-secondary btn-sm" data-habit-archive="${escapeHTML(habit.id)}" aria-label="Restore ${escapeHTML(habit.title)}">Restore</button>`
-            : `<button type="button" class="btn-secondary btn-sm" data-habit-archive="${escapeHTML(habit.id)}" aria-label="Archive ${escapeHTML(habit.title)}">Archive</button>`}
+            ? `<button type="button" class="btn-secondary btn-sm" data-habit-archive="${escapeHTML(habit.id)}" aria-label="Restore ${escapeHTML(formatHabitTitleForDisplay(habit.title))}">Restore</button>`
+            : `<button type="button" class="btn-secondary btn-sm" data-habit-archive="${escapeHTML(habit.id)}" aria-label="Archive ${escapeHTML(formatHabitTitleForDisplay(habit.title))}">Archive</button>`}
           <button type="button" class="btn-danger btn-sm" data-habit-delete="${escapeHTML(habit.id)}">Delete</button>
         </td>
       </tr>
@@ -4110,7 +5453,7 @@ function renderHabitTracker() {
         <tr class="habit-manager-table__edit-row">
           <td colspan="6">
             <form class="habit-edit-form" data-habit-edit-form="${escapeHTML(habit.id)}">
-              <label>Habit name<input name="title" value="${escapeHTML(habit.title)}" maxlength="50" required></label>
+              <label>Habit name<input name="title" value="${escapeHTML(formatHabitTitleForDisplay(habit.title))}" maxlength="50" required></label>
               <label>Description<input name="description" value="${escapeHTML(habit.description || "")}" maxlength="180" placeholder="What does this habit mean to you?"></label>
               ${difficultyOptions(difficulty)}
               ${categoryOptions(habit.category)}
@@ -4135,7 +5478,7 @@ function renderHabitTracker() {
             <th scope="col">Actions</th>
           </tr>
         </thead>
-        <tbody>${items.map((habit) => renderHabitManagerRow(habit, isArchived)).join("")}</tbody>
+        <tbody>${items.map((habit, index) => renderHabitManagerRow(habit, isArchived, index, items.length)).join("")}</tbody>
       </table>
     </div>
   `;
@@ -4147,37 +5490,38 @@ function renderHabitTracker() {
   }[habitAnalyticsPeriod];
   const performancePoints = habitAnalyticsPeriod === "month"
     ? [
-        ...Array.from({ length: new Date(`${analytics.startDate}T00:00:00`).getDay() }, () => null),
+        ...Array.from({
+          length: getWeekOffset(new Date(`${analytics.startDate}T00:00:00`)),
+        }, () => null),
         ...analytics.dailyPoints,
       ]
     : analytics.dailyPoints;
 
   return `
-    <section class="view-heading">
+    <section class="view-heading habit-tracker-heading">
       <div>
         <p class="dashboard-section__eyebrow">SMALL ACTIONS, STRONG ROUTINES</p>
         <h2>Habit tracker</h2>
-        <p class="text-muted">Build the daily rituals you want to keep. Every check-in is saved to your calendar.</p>
       </div>
     </section>
 
     <section class="habit-overview-grid" aria-label="Habit progress">
       <div class="card habit-overview-card">
-        <span class="habit-overview-card__icon" aria-hidden="true">🌿</span>
+        <span class="habit-overview-card__icon" aria-hidden="true">${renderAppIcon("check")}</span>
         <div><strong>${analytics.totalCount}</strong><span>total habits · ${habits.length} active</span></div>
       </div>
       <div class="card habit-overview-card">
-        <span class="habit-overview-card__icon" aria-hidden="true">✅</span>
-        <div><strong>${analytics.completed}</strong><span>check-ins this ${habitAnalyticsPeriod === "day" ? "day" : habitAnalyticsPeriod}</span></div>
+        <span class="habit-overview-card__icon" aria-hidden="true">${renderAppIcon("target")}</span>
+        <div><strong>${analytics.completed}</strong><span>${habitAnalyticsPeriod === "day" ? "check-ins on selected day" : `check-ins this ${habitAnalyticsPeriod}`}</span></div>
       </div>
       <div class="card habit-overview-card">
-        <span class="habit-overview-card__icon" aria-hidden="true">🔥</span>
-        <div><strong>${analytics.currentStreak}</strong><span>current day streak</span></div>
+        <span class="habit-overview-card__icon" aria-hidden="true">${renderAppIcon("clock")}</span>
+        <div><strong>${currentStreakValue}</strong><span>${currentStreakLabel}</span></div>
       </div>
-      <div class="card habit-overview-card">
-        <span class="habit-overview-card__icon" aria-hidden="true">🏆</span>
+      ${analytics.bestStreak > 1 ? `<div class="card habit-overview-card">
+        <span class="habit-overview-card__icon" aria-hidden="true">${renderAppIcon("award")}</span>
         <div><strong>${analytics.bestStreak}</strong><span>best day streak</span></div>
-      </div>
+      </div>` : ""}
     </section>
 
     <section class="card habit-analytics-card" aria-labelledby="habit-analytics-title">
@@ -4186,10 +5530,18 @@ function renderHabitTracker() {
           <p class="dashboard-section__eyebrow">YOUR CONSISTENCY, MEASURED</p>
           <h3 id="habit-analytics-title">${analyticsTitle}</h3>
         </div>
-        <div class="habit-analytics-tabs" role="group" aria-label="Habit analytics period">
-          ${[["day", "Daily"], ["week", "Weekly"], ["month", "Monthly"], ["year", "Year"]].map(([period, label]) => `
-            <button type="button" data-habit-period="${period}" class="${habitAnalyticsPeriod === period ? "is-active" : ""}" aria-pressed="${habitAnalyticsPeriod === period}">${label}</button>
-          `).join("")}
+        <div class="habit-analytics-controls">
+          <div class="habit-analytics-period-nav" role="group" aria-label="${analyticsTitle} date navigation">
+            <button type="button" data-habit-period-offset="-1" aria-label="Previous ${analyticsTitle.toLowerCase()}">‹</button>
+            <strong aria-live="polite">${escapeHTML(analyticsRangeLabel)}</strong>
+            <button type="button" data-habit-period-offset="1" aria-label="Next ${analyticsTitle.toLowerCase()}">›</button>
+            <button type="button" class="habit-analytics-today" data-habit-period-today>Today</button>
+          </div>
+          <div class="habit-analytics-tabs" role="group" aria-label="Habit analytics period">
+            ${[["day", "Daily"], ["week", "Weekly"], ["month", "Monthly"], ["year", "Year"]].map(([period, label]) => `
+              <button type="button" data-habit-period="${period}" class="${habitAnalyticsPeriod === period ? "is-active" : ""}" aria-pressed="${habitAnalyticsPeriod === period}">${label}</button>
+            `).join("")}
+          </div>
         </div>
       </div>
       <div class="habit-analytics-summary">
@@ -4197,64 +5549,94 @@ function renderHabitTracker() {
           <strong>${analytics.hasData ? `${analytics.percent}%` : "—"}</strong>
           <span>${analytics.hasData
             ? habitAnalyticsPeriod === "year"
-              ? "of your full-year habit target"
-              : `${analytics.completed} check-ins ${habitAnalyticsPeriod === "day" ? "today" : `this ${habitAnalyticsPeriod}`}`
-            : "No active habits to measure yet."}</span>
+              ? "of eligible check-ins this year"
+              : habitAnalyticsPeriod === "day"
+                ? `${analytics.todayCompleted} of ${analytics.selectedDayHabitCount} habits complete`
+                : habitAnalyticsPeriod === "week"
+                  ? `${analytics.completed} of ${analytics.expected} check-ins this week`
+                  : `${analytics.completed} check-ins this ${habitAnalyticsPeriod}`
+            : habitAnalyticsPeriod === "day"
+              ? "No eligible check-ins for this date."
+              : "No active habits to measure yet."}</span>
         </div>
         ${analytics.hasData ? `
           <div class="habit-progress-track" role="progressbar" aria-label="${analyticsTitle} habit completion" aria-valuenow="${analytics.percent}" aria-valuemin="0" aria-valuemax="100"><span style="width:${analytics.percent}%"></span></div>
         ` : ""}
         ${habitAnalyticsPeriod === "month" ? `
           <p>${analytics.bestPerformingDay ? `Best weekday: ${analytics.bestPerformingDay.label} (${analytics.bestPerformingDay.percent}%)` : "No habit activity yet this month."} · ${analytics.monthlyDelta === null ? "No comparable activity last month." : `${analytics.monthlyDelta >= 0 ? "+" : ""}${analytics.monthlyDelta}% vs last month to date`}</p>
-        ` : habitAnalyticsPeriod === "day" ? `
-          <p>${analytics.hasData ? `${analytics.todayCompleted} complete · ${analytics.todayRemaining} remaining today` : "Add an active habit to start tracking daily performance."}</p>
-        ` : habitAnalyticsPeriod === "year" ? `
-          <p>Annual progress is measured against every active habit, every day of this year. Future months are left blank.</p>
+        ` : habitAnalyticsPeriod === "day" && analytics.hasData ? `
+          <p>${analytics.todayCompleted} complete · ${analytics.todayRemaining} remaining</p>
+        ` : habitAnalyticsPeriod === "day" ? "" : habitAnalyticsPeriod === "year" ? `
+          <p>Select a month to explore its weekly progress.</p>
         ` : `
-          <p>Each tile shows one day's completion rate for the last seven days.</p>
+          <p>Select a day to review its check-ins.</p>
         `}
       </div>
       ${habitAnalyticsPeriod === "year" ? analytics.activeCount ? `
         <div class="habit-year-grid" role="group" aria-label="Monthly habit completion rates for this year">
           ${analytics.yearlyMonths.map((month) => `
-            <div class="habit-year-month ${month.isCurrent ? "is-current" : ""} ${month.isFuture ? "is-future" : ""}" role="img" aria-label="${escapeAttribute(`${month.label}: ${month.percent === null ? "upcoming" : `${month.percent}% complete`}`)}">
+            <button type="button" class="habit-year-month ${month.isCurrent ? "is-current" : ""} ${month.isFuture ? "is-future" : ""}" data-habit-month="${escapeAttribute(month.dateKey)}" aria-label="View ${escapeAttribute(month.label)} ${habitAnalyticsDate.getFullYear()}, ${month.isFuture ? "upcoming" : month.percent === null ? "no eligible check-ins" : `${month.percent}% complete`}">
               <span>${escapeHTML(month.shortLabel)}</span>
               <strong>${month.percent === null ? "—" : `${month.percent}%`}</strong>
               <span class="habit-year-month__track" aria-hidden="true"><span style="width:${month.percent ?? 0}%"></span></span>
-            </div>
+            </button>
           `).join("")}
         </div>
       ` : `<p class="text-muted">Add an active habit to see your yearly progress.</p>` : analytics.activeCount && analytics.dailyPoints.length ? `
         <div class="habit-performance-days ${habitAnalyticsPeriod === "day" ? "is-day" : ""} ${habitAnalyticsPeriod === "month" ? "is-month" : "is-week"}" role="group" aria-label="${analyticsTitle}, shown by day">
           ${performancePoints.map((point) => point ? `
             ${habitAnalyticsPeriod === "week" ? `
-              <div class="habit-performance-weekday" role="img" aria-label="${escapeAttribute(`${point.fullLabel}: ${point.percent === null ? point.isFuture ? "upcoming" : "no eligible habits" : `${point.completed} of ${point.expected} habits, ${point.percent}% complete`}`)}" title="${escapeAttribute(`${point.fullLabel}: ${point.percent === null ? point.isFuture ? "upcoming" : "no eligible habits" : `${point.completed} of ${point.expected} habits, ${point.percent}%`}`)}">
+              <button type="button" class="habit-performance-weekday" data-habit-date="${escapeAttribute(point.date)}" aria-label="View ${escapeAttribute(point.fullLabel)}: ${point.percent === null ? point.isFuture ? "upcoming" : "no eligible habits" : `${point.completed} of ${point.expected} habits, ${point.percent}% complete`}" title="${escapeAttribute(`${point.fullLabel}: ${point.percent === null ? point.isFuture ? "upcoming" : "no eligible habits" : `${point.completed} of ${point.expected} habits, ${point.percent}%`}`)}">
                 <span class="habit-performance-weekday__label">${escapeHTML(point.weekday.slice(0, 2).toUpperCase())}</span>
                 <span class="habit-performance-weekday__tile ${point.percent === null ? "is-no-data" : ""} ${point.isFuture ? "is-future" : ""} ${point.date === todayStr ? "is-today" : ""}">
                   <span class="habit-performance-weekday__fill" style="height:${point.percent ?? 0}%"></span>
                 </span>
                 <strong class="habit-performance-weekday__percent">${point.percent === null ? "—" : `${point.percent}%`}</strong>
                 <span class="habit-performance-weekday__date">${point.dayNumber}</span>
-              </div>
+              </button>
             ` : `
-              <div class="habit-performance-day ${point.percent === null ? "is-no-data" : ""} ${point.isFuture ? "is-future" : ""} ${point.date === todayStr ? "is-today" : ""}" role="img" aria-label="${escapeAttribute(`${point.fullLabel}: ${point.percent === null ? point.isFuture ? "upcoming" : "no eligible habits" : `${point.completed} of ${point.expected} habits, ${point.percent}% complete`}`)}" title="${escapeAttribute(`${point.fullLabel}: ${point.percent === null ? point.isFuture ? "upcoming" : "no eligible habits" : `${point.completed} of ${point.expected} habits, ${point.percent}%`}`)}">
+              <button type="button" class="habit-performance-day ${point.percent === null ? "is-no-data" : ""} ${point.isFuture ? "is-future" : ""} ${point.date === todayStr ? "is-today" : ""}" data-habit-date="${escapeAttribute(point.date)}" aria-label="View ${escapeAttribute(point.fullLabel)}: ${point.percent === null ? point.isFuture ? "upcoming" : "no eligible habits" : `${point.completed} of ${point.expected} habits, ${point.percent}% complete`}" title="${escapeAttribute(`${point.fullLabel}: ${point.percent === null ? point.isFuture ? "upcoming" : "no eligible habits" : `${point.completed} of ${point.expected} habits, ${point.percent}%`}`)}">
                 <span class="habit-performance-day__weekday">${point.weekday.slice(0, 1)}</span>
                 <strong class="habit-performance-day__date">${point.dayNumber}</strong>
                 <span class="habit-performance-day__percent">${point.percent === null ? "—" : `${point.percent}%`}</span>
                 <span class="habit-performance-day__track" aria-hidden="true"><span style="width:${point.percent ?? 0}%"></span></span>
-              </div>
+              </button>
             `}
           ` : `<span class="habit-performance-day__spacer" aria-hidden="true"></span>`).join("")}
         </div>
       ` : `<p class="text-muted">Add an active habit to see performance here.</p>`}
-      <div class="habit-analytics-lists">
-        <div>
-          <h4>Most consistent</h4>
-          ${analytics.consistentHabits.length ? analytics.consistentHabits.map(({ habit, percent }) => `<p>${escapeHTML(habit.title)} <strong>${percent}%</strong></p>`).join("") : `<p class="text-muted">No check-ins yet.</p>`}
+      ${habitAnalyticsPeriod === "month" && analytics.activeCount ? `
+        <div class="habit-month-weeks" role="group" aria-label="Weeks in ${escapeAttribute(analyticsRangeLabel)}">
+          ${monthWeeks.map((week, index) => `
+            <button type="button" class="habit-month-week ${week.isFuture ? "is-future" : ""}" data-habit-week-start="${escapeAttribute(week.weekStart)}" aria-label="View week ${index + 1}, ${escapeAttribute(week.label)}${week.isFuture ? ", upcoming" : week.percent === null ? ", no eligible check-ins" : `, ${week.percent}% complete`}">
+              <span>Week ${index + 1}</span>
+              <strong>${week.percent === null ? "—" : `${week.percent}%`}</strong>
+              <small>${escapeHTML(week.label)}</small>
+            </button>
+          `).join("")}
         </div>
-        <div>
-          <h4>Missed habits</h4>
-          ${analytics.missedHabits.length ? analytics.missedHabits.slice(0, 4).map((habit) => `<p>${escapeHTML(habit.title)}</p>`).join("") : `<p class="text-muted">No missed habits in this period.</p>`}
+      ` : ""}
+      ${habitAnalyticsPeriod === "day" ? `
+        <section class="habit-day-review" aria-labelledby="habit-day-review-title">
+          <h4 id="habit-day-review-title">Habits · ${escapeHTML(analyticsRangeLabel)}</h4>
+          ${habitsForSelectedDay.length ? `
+            <div class="habit-day-review__list">
+              ${habitsForSelectedDay.map((habit) => {
+                const complete = Array.isArray(habit.completedDates) && habit.completedDates.includes(selectedAnalyticsDate);
+                return `<div class="habit-day-review__item ${complete ? "is-complete" : ""}">${renderHabitCheckButton(habit, selectedAnalyticsDate)}<span>${escapeHTML(formatHabitTitleForDisplay(habit.title))}</span><strong>${complete ? "Done" : "Open"}</strong></div>`;
+              }).join("")}
+            </div>
+          ` : `<p class="text-muted">No active habits were set up by this date.</p>`}
+        </section>
+      ` : ""}
+      <div class="habit-analytics-lists">
+        <div class="habit-analytics-lists__group">
+          <h4>Most consistent</h4>
+          ${analytics.consistentHabits.length ? analytics.consistentHabits.map(({ habit, percent }) => `<p><span>${escapeHTML(formatHabitTitleForDisplay(habit.title))}</span><strong>${percent}%</strong></p>`).join("") : `<p class="text-muted">No check-ins yet.</p>`}
+        </div>
+        <div class="habit-analytics-lists__group">
+          <h4>Focus next</h4>
+          ${analytics.missedHabits.length ? analytics.missedHabits.slice(0, 4).map((habit) => `<p><span>${escapeHTML(formatHabitTitleForDisplay(habit.title))}</span><span class="habit-analytics-lists__prompt">Check in</span></p>`).join("") : `<p class="text-muted">No missed habits in this period.</p>`}
         </div>
       </div>
     </section>
@@ -4263,7 +5645,12 @@ function renderHabitTracker() {
       <div class="habit-card-heading">
         <div>
           <h3 id="habit-manager-title">Your daily habits</h3>
-          <p class="text-muted">Check in, scan each habit's category and progress, or edit its details. A check-in earns XP once per habit per date.</p>
+        </div>
+        <div class="habit-card-heading__actions">
+          <button type="button" class="btn habit-template-open" id="habit-template-open-btn">
+            ${renderAppIcon("book")} Browse templates <span aria-hidden="true">→</span>
+          </button>
+          ${renderHabitTemplateDialog()}
         </div>
       </div>
       <form id="add-habit-form" class="add-habit-form" novalidate>
@@ -4295,17 +5682,18 @@ function renderHabitTracker() {
       <div class="calendar-header">
         <button class="calendar-nav-btn" id="habits-week-prev-btn" aria-label="Previous week">‹</button>
         <div>
-          <h3 id="habit-week-title">This week</h3>
-          <span class="calendar-month-label">${firstDay.monthLabel} ${firstDay.dayNumber} – ${lastDay.monthLabel} ${lastDay.dayNumber}</span>
+          <h3 id="habit-week-title">${isCurrentHabitWeek ? "This week" : "Week overview"}</h3>
+          <span class="calendar-month-label">${escapeHTML(habitWeekLabel)}</span>
         </div>
         <button class="calendar-nav-btn" id="habits-week-next-btn" aria-label="Next week">›</button>
       </div>
       <div class="habit-week-progress" aria-label="Weekly habit completion: ${progress}%">
-        <div class="habit-week-progress__copy"><strong>${progress}%</strong><span class="text-muted">of this week's habit target</span></div>
+        <div class="habit-week-progress__copy"><strong>${progress}%</strong><span class="text-muted">completion for this week</span></div>
         <div class="habit-week-progress__track"><span style="width:${progress}%"></span></div>
       </div>
       ${habits.length ? `
-        <div class="habit-week-scroll">
+        <p class="habit-week-scroll-hint text-muted">Swipe horizontally to see every day.</p>
+        <div class="habit-week-scroll" role="region" aria-label="Weekly habit checklist. Scroll horizontally to see all seven days." tabindex="0">
           <table class="habit-week-table">
             <thead>
               <tr>
@@ -4321,7 +5709,7 @@ function renderHabitTracker() {
               ${habits.map((habit) => `
                 <tr>
                   <th scope="row" class="habit-week-table__habit">
-                    <span>${escapeHTML(habit.title)}</span>
+                    <span>${escapeHTML(formatHabitTitleForDisplay(habit.title))}</span>
                     ${renderHabitCategoryTag(habit.category)}
                   </th>
                   ${days.map((day) => `
@@ -4340,7 +5728,7 @@ function renderHabitTracker() {
         </div>
       ` : `
         <div class="habit-week-empty">
-          <span aria-hidden="true">🗓️</span>
+          <span aria-hidden="true">${renderAppIcon("calendar")}</span>
           <strong>Your week starts with one habit</strong>
           <p class="text-muted">Add a habit above, then check in each day to see your progress take shape.</p>
         </div>
@@ -4632,6 +6020,7 @@ function updateSessionNotePictureInPictureButton() {
 function preparePictureInPictureWindow(pipWindow) {
   pipWindow.document.title = "Questify — Pinned tools";
   pipWindow.document.documentElement.dataset.theme = document.documentElement.dataset.theme;
+  applyDisplayPreferences(pipWindow.document.documentElement);
   const styles = [...document.styleSheets].map((stylesheet) => {
     if (stylesheet.href && new URL(stylesheet.href, window.location.href).origin !== window.location.origin) {
       return "";
@@ -4651,10 +6040,15 @@ function preparePictureInPictureWindow(pipWindow) {
     .lockin-pip,.note-pip{min-height:0;padding:8px;border-radius:12px}
     .lockin-pip{display:grid;gap:8px;background:#1f2937}
     .lockin-pip__header,.note-pip>header,.lockin-pip__actions{display:flex;align-items:center;justify-content:space-between;gap:8px}
-    .lockin-pip__timer{font-size:1.5rem;font-variant-numeric:tabular-nums;font-weight:800}
-    .lockin-pip__track{height:4px;background:#ffffff30}.lockin-pip__track span{display:block;height:100%;background:#7c6cff}
+    .lockin-pip__clock{position:relative;display:grid;width:160px;aspect-ratio:1;place-items:center;margin:auto}
+    .lockin-pip__dial{width:100%;height:100%;transform:rotate(-90deg)}
+    .lockin-pip__dial-track,.lockin-pip__dial-progress{fill:none;stroke-width:7}
+    .lockin-pip__dial-track{stroke:#ffffff30}.lockin-pip__dial-progress{stroke:#7c6cff;stroke-linecap:round}
+    .lockin-pip__clock-readout{position:absolute;display:grid;justify-items:center;gap:4px}
+    .lockin-pip__clock-readout strong{font-size:1.5rem;font-variant-numeric:tabular-nums}
     .note-pip{display:grid;gap:8px;color:#302817;background:#fff1a8}
     .note-pip textarea{width:100%;min-height:72px;resize:vertical}
+    .note-pip .sticky-note-card__content{width:100%;min-height:72px;max-height:35vh;overflow:auto;white-space:pre-wrap}
     .sticky-note-card__colors{display:flex;gap:8px}
     .lockin-note-swatch{width:22px;height:22px;border:0;border-radius:50%;background:var(--swatch-color)}
   `;
@@ -4691,13 +6085,47 @@ function renderPictureInPictureContent() {
   }
   const hasTimer = Boolean(timerSession);
   const noteItems = pictureInPictureItems.filter((item) => item.kind !== "timer");
-  const timerMarkup = activeTimer ? `
+  const timerMarkup = activeTimer && activeTimer.isOnBreak ? `
+    <section class="lockin-pip lockin-pip--break" aria-label="Lock In break timer">
+      <header class="lockin-pip__header"><strong id="lockin-pip-title">${escapeHTML(activeTimer.title)} · Break</strong><button type="button" class="btn-secondary btn-sm" data-pip-unpin="timer">Unpin timer</button></header>
+      <div class="lockin-pip__clock">
+        <svg class="lockin-pip__dial" viewBox="0 0 120 120" role="progressbar" aria-label="Break progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <circle class="lockin-pip__dial-track" cx="60" cy="60" r="48"></circle>
+          <circle id="lockin-pip-progress" class="lockin-pip__dial-progress" cx="60" cy="60" r="48"></circle>
+        </svg>
+        <div class="lockin-pip__clock-readout"><strong id="lockin-pip-timer"></strong><span>Break remaining</span></div>
+      </div>
+      <div class="lockin-pip__actions">
+        <button type="button" class="btn-secondary btn-sm" data-pip-pause>${activeTimer.isPaused ? "Resume break" : "Pause break"}</button>
+        <button type="button" class="btn btn-sm" data-pip-break-end="${escapeAttribute(activeTimer.id)}">End break &amp; resume focus</button>
+      </div>
+    </section>
+  ` : activeTimer && getLockInElapsedSeconds(activeTimer) >= activeTimer.targetMinutes * 60 ? `
+    <section class="lockin-pip lockin-pip--finished" aria-label="Lock In focus block complete">
+      <div>
+        <p class="dashboard-section__eyebrow">FOCUS BLOCK COMPLETE</p>
+        <h2>${escapeHTML(activeTimer.title)}</h2>
+        <p>Keep this session going or wrap it up.</p>
+      </div>
+      <div class="lockin-pip__actions">
+        <button type="button" class="btn-secondary btn-sm" data-pip-complete-close="${escapeAttribute(activeTimer.id)}">Close timer</button>
+        <button type="button" class="btn-secondary btn-sm" data-pip-new-timer="${escapeAttribute(activeTimer.id)}">Start new timer</button>
+        <button type="button" class="btn btn-sm" data-pip-add-time>Continue +10 min</button>
+      </div>
+    </section>
+  ` : activeTimer ? `
     <section class="lockin-pip" aria-label="Lock In timer">
       <header class="lockin-pip__header"><strong id="lockin-pip-title">${escapeHTML(activeTimer.title)}</strong><button type="button" class="btn-secondary btn-sm" data-pip-unpin="timer">Unpin timer</button></header>
-      <span id="lockin-pip-timer" class="lockin-pip__timer"></span>
-      <div class="lockin-pip__track"><span id="lockin-pip-progress"></span></div>
+      <div class="lockin-pip__clock">
+        <svg class="lockin-pip__dial" viewBox="0 0 120 120" role="progressbar" aria-label="Focus session progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <circle class="lockin-pip__dial-track" cx="60" cy="60" r="48"></circle>
+          <circle id="lockin-pip-progress" class="lockin-pip__dial-progress" cx="60" cy="60" r="48"></circle>
+        </svg>
+        <div class="lockin-pip__clock-readout"><strong id="lockin-pip-timer"></strong><span>Focus remaining</span></div>
+      </div>
       <div class="lockin-pip__actions">
         <button type="button" class="btn-secondary btn-sm" data-pip-pause>${activeTimer.isPaused ? "Resume" : "Pause"}</button>
+        <button type="button" class="btn-secondary btn-sm" data-pip-break-start="${escapeAttribute(activeTimer.id)}">Take 5-minute break</button>
         <button type="button" class="btn-secondary btn-sm" data-pip-add-time>+10 min</button>
         <button type="button" class="btn-secondary btn-sm" data-pip-finish="${escapeAttribute(activeTimer.id)}">Finish</button>
       </div>
@@ -4738,8 +6166,18 @@ function renderPictureInPictureContent() {
     return `
       <section class="note-pip saved-note-pip" data-pip-saved-note="${escapeAttribute(note.id)}" style="--lockin-note-color:${color};--lockin-note-ink:${getLockInNoteInk(color)}" aria-label="Sticky note">
         <header><input id="saved-note-pip-title-${escapeAttribute(note.id)}" data-pip-saved-title="${escapeAttribute(note.id)}" type="text" maxlength="80" value="${escapeAttribute(note.title)}" aria-label="Note title"><button type="button" class="btn-secondary btn-sm" data-pip-unpin="saved-note" data-pip-item-id="${escapeAttribute(note.id)}">Unpin note</button></header>
-        <label class="sr-only" for="saved-note-pip-content-${escapeAttribute(note.id)}">Note content</label>
-        <textarea id="saved-note-pip-content-${escapeAttribute(note.id)}" data-pip-saved-content="${escapeAttribute(note.id)}" maxlength="2000" placeholder="Write a thought…">${escapeHTML(note.content)}</textarea>
+        <div
+          id="saved-note-pip-content-${escapeAttribute(note.id)}"
+          class="sticky-note-card__content"
+          data-pip-saved-content="${escapeAttribute(note.id)}"
+          contenteditable="true"
+          role="textbox"
+          aria-multiline="true"
+          aria-label="Note content"
+          data-placeholder="Write a thought…"
+          spellcheck="true"
+        >${getStickyNoteContentHtml(note)}</div>
+        ${renderStickyNoteScreenshot(note, true)}
         <div class="sticky-note-card__colors" role="group" aria-label="Note color">
           ${LOCKIN_NOTE_COLORS.map(({ value, label }) => `
             <button type="button" class="lockin-note-swatch ${color === value ? "is-selected" : ""}" data-pip-note-color="${value}" data-pip-saved-color="${escapeAttribute(note.id)}" data-color="${value}" aria-label="${label}" aria-pressed="${color === value}" style="--swatch-color:${value}"></button>
@@ -4771,7 +6209,17 @@ function startNewLockInFromPictureInPicture(completedId) {
     return;
   }
 
-  const result = startLockIn(completed.title, completed.targetMinutes, completed.difficulty);
+  const result = startLockIn(
+    completed.title,
+    completed.targetMinutes,
+    completed.difficulty,
+    state.preferences.blockNotificationsDuringLockIn,
+    Array.isArray(completed.breakSchedule)
+      ? completed.breakSchedule
+      : completed.breaksEnabled
+        ? getDefaultLockInBreakSchedule(completed.targetMinutes)
+        : []
+  );
   if (!result.ok) {
     showToast(result.error);
     return;
@@ -4810,6 +6258,13 @@ function attachPictureInPictureHandlers(pipWindow) {
     addLockInTime(current.id, 10);
     updateLockInTimerDisplay();
   });
+  pipWindow.document.querySelector("[data-pip-break-start]")?.addEventListener("click", () => {
+    const current = getActiveLockIn();
+    if (current && startLockInBreak(current.id)) renderView();
+  });
+  pipWindow.document.querySelector("[data-pip-break-end]")?.addEventListener("click", (event) => {
+    finishLockInBreak(event.currentTarget.dataset.pipBreakEnd);
+  });
   pipWindow.document.querySelector("[data-pip-finish]")?.addEventListener("click", (event) => {
     const active = getActiveLockIn();
     if (!active || active.id !== event.currentTarget.dataset.pipFinish) return;
@@ -4820,7 +6275,15 @@ function attachPictureInPictureHandlers(pipWindow) {
     removePictureInPictureItem("timer", event.currentTarget.dataset.pipFinishedClose);
   });
   pipWindow.document.querySelector("[data-pip-new-timer]")?.addEventListener("click", (event) => {
-    startNewLockInFromPictureInPicture(event.currentTarget.dataset.pipNewTimer);
+    const id = event.currentTarget.dataset.pipNewTimer;
+    const active = getActiveLockIn();
+    if (active?.id === id) finishLockIn(id);
+    startNewLockInFromPictureInPicture(id);
+  });
+  pipWindow.document.querySelector("[data-pip-complete-close]")?.addEventListener("click", (event) => {
+    const id = event.currentTarget.dataset.pipCompleteClose;
+    finishLockIn(id);
+    removePictureInPictureItem("timer", id);
   });
   pipWindow.document.querySelectorAll("[data-pip-session-note]").forEach((sessionNoteInput) => {
     sessionNoteInput.addEventListener("input", () => {
@@ -4836,7 +6299,7 @@ function attachPictureInPictureHandlers(pipWindow) {
       const note = state.notes.find((item) => item.id === (input.dataset.pipSavedTitle || input.dataset.pipSavedContent));
       if (!note) return;
       if (input.hasAttribute("data-pip-saved-title")) note.title = input.value.slice(0, 80);
-      else note.content = input.value.slice(0, 2000);
+      else saveStickyNoteContent(note, input);
       note.updatedAt = new Date().toISOString();
       saveState();
       syncStickyNotePopupEditor(note);
@@ -4844,6 +6307,9 @@ function attachPictureInPictureHandlers(pipWindow) {
       const updated = pipWindow.document.querySelector(`[data-pip-saved-updated="${CSS.escape(note.id)}"]`);
       if (updated) updated.textContent = "Updated just now";
     });
+  });
+  pipWindow.document.querySelectorAll("[data-pip-saved-screenshot-remove]").forEach((button) => {
+    button.addEventListener("click", () => removeStickyNoteScreenshot(button.dataset.pipSavedScreenshotRemove));
   });
   pipWindow.document.querySelectorAll("[data-pip-session-color]").forEach((button) => {
     button.addEventListener("click", () => {
@@ -4892,7 +6358,7 @@ function getPictureInPictureWindowSize(items) {
   const itemCount = noteCount + Number(hasTimer);
   const height = Math.min(
     720,
-    Math.max(180, (hasTimer ? 188 : 0) + noteCount * 270 + Math.max(0, itemCount - 1) * 8 + 16)
+    Math.max(260, (hasTimer ? 300 : 0) + noteCount * 300 + Math.max(0, itemCount - 1) * 8 + 16)
   );
   return { width, height };
 }
@@ -5037,22 +6503,54 @@ function updateLockInPictureInPicture(active, elapsedSec) {
   const pipWindow = lockInPictureInPictureWindow;
   if (!pipWindow || pipWindow.closed || !isPictureInPictureItemPinned({ kind: "timer", id: active.id })) return;
   pipWindow.document.documentElement.dataset.theme = document.documentElement.dataset.theme;
+  applyDisplayPreferences(pipWindow.document.documentElement);
   pipWindow.document.body.classList.toggle("is-floating-transparent", state.preferences.floatingWindowsTransparent);
   const title = pipWindow.document.getElementById("lockin-pip-title");
   const timer = pipWindow.document.getElementById("lockin-pip-timer");
   const progress = pipWindow.document.getElementById("lockin-pip-progress");
-  if (title) title.textContent = active.title;
-  if (timer) {
-    const remaining = Math.max(0, active.targetMinutes * 60 - elapsedSec);
-    timer.textContent = active.isPaused
-      ? `Paused · ${formatLockInClock(remaining)}`
-      : remaining > 0
-      ? formatLockInClock(remaining)
-      : `+${formatLockInClock(elapsedSec - active.targetMinutes * 60)}`;
+  const timerPanel = pipWindow.document.querySelector(".lockin-pip");
+  const showCompleteActions = elapsedSec >= active.targetMinutes * 60 && !active.isOnBreak;
+  const correctPanelState = active.isOnBreak
+    ? timerPanel?.classList.contains("lockin-pip--break")
+    : showCompleteActions
+      ? timerPanel?.classList.contains("lockin-pip--finished")
+      : !timerPanel?.classList.contains("lockin-pip--break") &&
+        !timerPanel?.classList.contains("lockin-pip--finished");
+  if (!correctPanelState) {
+    renderPictureInPictureContent();
+    return;
   }
-  if (progress) progress.style.width = `${Math.min(100, (elapsedSec / (active.targetMinutes * 60)) * 100)}%`;
+  if (title) title.textContent = active.isOnBreak ? `${active.title} · Break` : active.title;
+  if (timer) {
+    if (active.isOnBreak) {
+      const remainingBreak = Math.max(
+        0,
+        (Number(active.breakDurationMinutes) || 5) * 60 - getLockInBreakElapsedSeconds(active)
+      );
+      timer.textContent = `${active.isPaused ? "Paused · " : ""}${formatLockInClock(remainingBreak)} break`;
+    } else {
+      const remaining = Math.max(0, active.targetMinutes * 60 - elapsedSec);
+      timer.textContent = active.isPaused
+        ? `Paused · ${formatLockInClock(remaining)}`
+        : remaining > 0
+          ? formatLockInClock(remaining)
+          : `+${formatLockInClock(elapsedSec - active.targetMinutes * 60)}`;
+    }
+  }
+  if (progress) {
+    const progressPercent = active.isOnBreak
+      ? (getLockInBreakElapsedSeconds(active) / ((Number(active.breakDurationMinutes) || 5) * 60)) * 100
+      : (elapsedSec / (active.targetMinutes * 60)) * 100;
+    const clampedPercent = Math.min(100, Math.max(0, progressPercent));
+    const circumference = 2 * Math.PI * 48;
+    progress.style.strokeDasharray = `${circumference}`;
+    progress.style.strokeDashoffset = `${circumference * (1 - clampedPercent / 100)}`;
+    progress.closest('[role="progressbar"]')?.setAttribute("aria-valuenow", String(Math.round(clampedPercent)));
+  }
   const pauseButton = pipWindow.document.querySelector("[data-pip-pause]");
-  if (pauseButton) pauseButton.textContent = active.isPaused ? "Resume" : "Pause";
+  if (pauseButton) pauseButton.textContent = active.isPaused
+    ? active.isOnBreak ? "Resume break" : "Resume"
+    : active.isOnBreak ? "Pause break" : "Pause";
 }
 
 async function ensurePictureInPictureWindow(item) {
@@ -5118,6 +6616,10 @@ function renderLockInTimerPopup() {
     return `<section class="lockin-timer-window"><header class="lockin-timer-window__header"><strong>No active Lock In</strong><button class="btn-secondary btn-sm" data-timer-window-close aria-label="Close timer window">×</button></header><p class="text-muted">Start a focus session in Questify to use its timer window.</p></section>`;
   }
   const elapsedSec = getLockInElapsedSeconds(active);
+  const isComplete = elapsedSec >= active.targetMinutes * 60 && !active.isOnBreak;
+  const timerReadout = active.isOnBreak
+    ? `${formatLockInClock(Math.max(0, (Number(active.breakDurationMinutes) || 5) * 60 - getLockInBreakElapsedSeconds(active)))} break`
+    : formatLockInClock(Math.max(0, active.targetMinutes * 60 - elapsedSec));
   return `
     <section class="lockin-timer-window" aria-label="Lock In timer pop-out">
       <header class="lockin-timer-window__header">
@@ -5125,12 +6627,20 @@ function renderLockInTimerPopup() {
         <button type="button" class="btn-secondary btn-sm" data-timer-pin aria-label="Pin timer above other windows">Pin</button>
         <button type="button" class="btn-secondary btn-sm" data-timer-window-close aria-label="Close timer window">×</button>
       </header>
-      <div class="lockin-timer-window__readout" id="lockin-timer">${formatLockInClock(Math.max(0, active.targetMinutes * 60 - elapsedSec))}</div>
-      <p id="lockin-status" class="lockin-status">${active.isPaused ? "Paused" : "Locked in..."}</p>
+      <div class="lockin-timer-window__readout" id="lockin-timer">${timerReadout}</div>
+      <p id="lockin-status" class="lockin-status">${active.isOnBreak ? (active.isPaused ? "Break paused" : "On a short break") : active.isPaused ? "Paused" : isComplete ? "Focus block complete" : "Locked in..."}</p>
       <div class="lockin-timer-window__track"><span id="lockin-progress-fill" style="width:${Math.min(100, (elapsedSec / (active.targetMinutes * 60)) * 100)}%"></span></div>
       <div class="lockin-timer-window__actions">
-        <button type="button" class="btn-secondary btn-sm" id="lockin-pause-btn" data-id="${escapeAttribute(active.id)}">${active.isPaused ? "Resume" : "Pause"}</button>
-        <button type="button" class="btn-secondary btn-sm" id="lockin-add-time-btn" data-id="${escapeAttribute(active.id)}">+10 min</button>
+        ${isComplete
+          ? `<button type="button" class="btn-secondary btn-sm" data-timer-complete-close="${escapeAttribute(active.id)}">Close timer</button>
+             <button type="button" class="btn-secondary btn-sm" data-timer-new="${escapeAttribute(active.id)}">Start new timer</button>
+             <button type="button" class="btn btn-sm" id="lockin-add-time-btn" data-id="${escapeAttribute(active.id)}">Continue +10 min</button>`
+          : `<button type="button" class="btn-secondary btn-sm" id="lockin-pause-btn" data-id="${escapeAttribute(active.id)}">${active.isPaused ? "Resume" : "Pause"}</button>
+             ${active.isOnBreak
+               ? `<button type="button" class="btn-secondary btn-sm" data-timer-break-end="${escapeAttribute(active.id)}">End break</button>`
+               : `<button type="button" class="btn-secondary btn-sm" data-timer-break-start="${escapeAttribute(active.id)}">Take 5-minute break</button>
+                  <button type="button" class="btn-secondary btn-sm" id="lockin-add-time-btn" data-id="${escapeAttribute(active.id)}">+10 min</button>`}`
+        }
       </div>
     </section>
   `;
@@ -5138,14 +6648,24 @@ function renderLockInTimerPopup() {
 
 function renderLockInPanel() {
   const active = getActiveLockIn();
+  const initialDuration = Math.min(240, Math.max(1, parseInt(state.preferences.lastLockInDuration, 10) || 60));
 
   if (active) {
+    const elapsedSeconds = getLockInElapsedSeconds(active);
+    const breakDurationSeconds = (Number(active.breakDurationMinutes) || 5) * 60;
+    const clockProgressPercent = active.isOnBreak
+      ? Math.min(100, (getLockInBreakElapsedSeconds(active) / breakDurationSeconds) * 100)
+      : Math.min(100, (elapsedSeconds / (active.targetMinutes * 60)) * 100);
+    const remainingSeconds = active.isOnBreak
+      ? Math.max(0, breakDurationSeconds - getLockInBreakElapsedSeconds(active))
+      : Math.max(0, active.targetMinutes * 60 - elapsedSeconds);
+    const clockMinutes = Math.ceil(remainingSeconds / 60);
     return `
       <div class="card lockin-panel lockin-panel--active" id="lockin-panel">
         <div class="lockin-panel__header">
-          <span class="lockin-panel__badge">🔒 Lock In</span>
+          <span class="lockin-panel__badge">${renderAppIcon("lock")} Lock In</span>
           <div class="lockin-panel__header-tools">
-            <span id="lockin-status" class="lockin-status">Locked in...</span>
+            <span id="lockin-status" class="lockin-status">${active.isOnBreak ? (active.isPaused ? "Break paused" : "On a short break") : active.isPaused ? "Paused" : "Locked in..."}</span>
             ${!isLockInFocusWindow && !isLockInTimerWindow
               ? `<button type="button" class="btn-secondary btn-sm lockin-open-window-btn">Open focus window ↗</button>`
               : ""}
@@ -5156,38 +6676,47 @@ function renderLockInPanel() {
         </div>
         ${isLockInFocusWindow ? "" : `<h3 class="lockin-panel__title">${escapeHTML(active.title)}</h3>`}
         <div class="lockin-focus-clock">
-          <svg class="lockin-focus-clock__dial" viewBox="0 0 120 120" role="progressbar" aria-label="Focus session progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-            <circle class="lockin-focus-clock__track" cx="60" cy="60" r="48"></circle>
-            <circle id="lockin-progress-fill" class="lockin-focus-clock__progress" cx="60" cy="60" r="48"></circle>
+          <svg id="lockin-progress-fill" class="lockin-focus-clock__dial" viewBox="0 0 240 240" role="progressbar" aria-label="Focus session progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(clockProgressPercent)}">
+            <circle class="lockin-focus-clock__face" cx="120" cy="120" r="112"></circle>
+            ${Array.from({ length: 24 }, (_, index) => `
+              <line
+                class="lockin-focus-clock__tick ${index < Math.ceil(24 * clockProgressPercent / 100) ? "is-active" : ""}"
+                data-lockin-clock-tick="${index}"
+                x1="120" y1="18" x2="120" y2="35"
+                transform="rotate(${index * 15 + 90} 120 120)"
+              ></line>
+            `).join("")}
           </svg>
-          <div class="lockin-focus-clock__readout">
-            <span id="lockin-timer" class="lockin-timer">0m / ${active.targetMinutes}m target</span>
-            <span id="lockin-xp-preview" class="lockin-xp-preview text-muted">~0 XP so far</span>
+          <div class="lockin-focus-clock__readout" aria-live="off">
+            <span id="lockin-timer" class="lockin-timer">${clockMinutes}</span>
+            <span class="lockin-timer__unit">min</span>
           </div>
         </div>
+        <p id="lockin-xp-preview" class="lockin-xp-preview text-muted">~0 XP so far</p>
         <div class="lockin-focus-controls">
           <div class="lockin-focus-controls__copy">
-            <strong>Quiet focus</strong>
-            <span class="text-muted">Mute new Questify toasts, notification-log entries, and browser reminders for this session. Alerts already delivered cannot be recalled; other apps and OS alerts are unchanged.</span>
+            <strong>Mute Questify notifications</strong>
+            <span class="text-muted">Pauses in-app alerts and Questify reminders during Lock In. Other apps and system alerts are unchanged.</span>
           </div>
           <div
             id="lockin-notifications-switch"
             class="theme-switch ${state.preferences.blockNotificationsDuringLockIn ? "is-on" : ""}"
             role="switch"
             aria-checked="${state.preferences.blockNotificationsDuringLockIn}"
-            aria-label="Block notifications during Lock In"
+            aria-label="Mute Questify notifications during Lock In"
             tabindex="0"
           ><div class="theme-switch__knob"></div></div>
         </div>
-        <details class="focus-os-guidance">
-          <summary>Silence notifications from other apps</summary>
-          <p>Questify cannot change phone-wide settings. Android: open Quick Settings and enable Do Not Disturb/Focus. iPhone: open Control Center, tap Focus, and choose a mode.</p>
-        </details>
         <div class="lockin-panel__actions lockin-panel__actions--secondary">
           <button id="lockin-pause-btn" class="btn-secondary btn-sm" data-id="${active.id}">
             ${active.isPaused ? "Resume" : "Pause"}
           </button>
-          <button id="lockin-add-time-btn" class="btn-secondary btn-sm" data-id="${active.id}">+10 min</button>
+          ${active.isOnBreak
+            ? `<button id="lockin-break-btn" class="btn-secondary btn-sm" data-id="${active.id}">End break and resume focus</button>`
+            : !active.isPaused
+              ? `<button id="lockin-break-btn" class="btn-secondary btn-sm" data-id="${active.id}">Take a 5-minute break</button>`
+              : ""}
+          ${active.isOnBreak ? "" : `<button id="lockin-add-time-btn" class="btn-secondary btn-sm" data-id="${active.id}">+10 min</button>`}
         </div>
         <div class="lockin-panel__actions">
           <button id="lockin-finish-btn" class="btn btn-sm" data-id="${active.id}">Finish Session</button>
@@ -5201,12 +6730,9 @@ function renderLockInPanel() {
   return `
     <div class="card lockin-panel" id="lockin-panel">
       <div class="lockin-panel__header">
-        <span class="lockin-panel__badge">🔒 Lock In</span>
+        <span class="lockin-panel__badge">${renderAppIcon("lock")} Lock In</span>
         <button type="button" class="btn-secondary btn-sm lockin-open-window-btn">Open focus window ↗</button>
       </div>
-      <p class="text-muted lockin-panel__description">
-        Choose your focus duration and whether Questify should hold its own alerts. Your selected duration is remembered.
-      </p>
       <form id="lockin-start-form" class="lockin-start-form" novalidate>
         <label for="lockin-title-input" class="sr-only">Session title</label>
         <input
@@ -5227,16 +6753,16 @@ function renderLockInPanel() {
         <div class="lockin-duration-control">
           <div class="lockin-duration-control__heading">
             <span>Session length</span>
-            <span class="text-muted">Pick a focus block</span>
+            ${shouldShowFirstRunGuidance() ? `<span class="text-muted">Pick a focus block</span>` : ""}
           </div>
           <div class="lockin-duration-options" role="group" aria-label="Session duration">
             ${LOCKIN_DURATION_OPTIONS.map(
               (mins) => `
                 <button
                   type="button"
-                  class="lockin-duration-option ${mins === (state.preferences.lastLockInDuration || 60) ? "is-selected" : ""}"
+                  class="lockin-duration-option ${mins === initialDuration ? "is-selected" : ""}"
                   data-duration="${mins}"
-                  aria-pressed="${mins === (state.preferences.lastLockInDuration || 60)}"
+                  aria-pressed="${mins === initialDuration}"
                 >${mins} min</button>
               `
             ).join("")}
@@ -5247,31 +6773,32 @@ function renderLockInPanel() {
               aria-pressed="false"
             >Custom</button>
           </div>
-          <input type="hidden" id="lockin-duration-select" value="${[15, 25, 45, 60, 90].includes(state.preferences.lastLockInDuration) ? state.preferences.lastLockInDuration : "custom"}" />
+          <input type="hidden" id="lockin-duration-select" value="${[15, 25, 45, 60, 90].includes(initialDuration) ? initialDuration : "custom"}" />
           <label for="lockin-custom-minutes-input" class="sr-only">Custom duration in minutes</label>
           <input
             type="number"
             id="lockin-custom-minutes-input"
-            class="lockin-custom-input ${[15, 25, 45, 60, 90].includes(state.preferences.lastLockInDuration) ? "is-hidden" : ""}"
+            class="lockin-custom-input ${[15, 25, 45, 60, 90].includes(initialDuration) ? "is-hidden" : ""}"
             placeholder="Enter minutes (1–240)"
             min="1"
             max="240"
-            value="${[15, 25, 45, 60, 90].includes(state.preferences.lastLockInDuration) ? "" : Math.min(240, Math.max(1, Number(state.preferences.lastLockInDuration) || 60))}"
+            step="1"
+            value="${[15, 25, 45, 60, 90].includes(initialDuration) ? "" : initialDuration}"
           />
         </div>
         <div class="lockin-start-quiet">
           <label for="lockin-start-quiet-input">
             <input id="lockin-start-quiet-input" type="checkbox" ${state.preferences.blockNotificationsDuringLockIn ? "checked" : ""}>
-            <span><strong>Mute Questify notifications</strong><small>Suppresses new Questify toasts, notification-log entries, and browser reminders for this session only. It cannot recall alerts already delivered.</small></span>
+            <span>
+              <strong>Mute Questify notifications</strong>
+              <small>Pauses in-app alerts and Questify reminders during Lock In. Other apps and system alerts are unchanged.</small>
+            </span>
           </label>
-          <details class="focus-os-guidance">
-            <summary>Silence notifications from other apps</summary>
-            <p>Questify is a web app and cannot change phone-wide notification settings. Use your device's native mode: Android — open Quick Settings and turn on Do Not Disturb/Focus; iPhone — open Control Center, tap Focus, and choose a mode.</p>
-          </details>
         </div>
+        ${renderLockInBreakSettings(initialDuration)}
         <button type="submit" class="btn lockin-start-form__submit">Start focus session</button>
       </form>
-      <p class="error-text" id="lockin-error"></p>
+      <p class="error-text" id="lockin-error" role="alert" aria-live="polite"></p>
       ${renderLockInStickyNote()}
     </div>
   `;
@@ -5280,7 +6807,7 @@ function renderLockInPanel() {
 // -------------------------------------
 // Challenges: render a single card
 // -------------------------------------
-function renderChallengeCard(challenge) {
+function renderChallengeCard(challenge, { showEdit = true } = {}) {
   const difficulty = ["easy", "medium", "hard"].includes(challenge.difficulty)
     ? challenge.difficulty
     : "easy";
@@ -5293,6 +6820,7 @@ function renderChallengeCard(challenge) {
   const xpValue = Number.isFinite(Number(challenge.xpValue)) ? Number(challenge.xpValue) : 0;
   const actualMinutes = Number.isFinite(Number(challenge.actualMinutes)) ? Number(challenge.actualMinutes) : 0;
   const targetMinutes = Number.isFinite(Number(challenge.targetMinutes)) ? Number(challenge.targetMinutes) : 0;
+  const isEditing = showEdit && editingChallengeId === challenge.id;
 
   const urgencyTag =
     urgency === "overdue"
@@ -5303,52 +6831,113 @@ function renderChallengeCard(challenge) {
 
   const recurrenceTag =
     recurrence !== "none"
-      ? `<span class="recurrence-tag" title="Repeats ${getRecurrenceConfig(recurrence).label.toLowerCase()}">🔁 ${getRecurrenceConfig(recurrence).label}</span>`
+      ? `<span class="recurrence-tag" title="Repeats ${getRecurrenceConfig(recurrence).label.toLowerCase()}">${renderAppIcon("repeat")} ${getRecurrenceConfig(recurrence).label}</span>`
       : "";
 
   let actionsHTML;
-  if (challenge.archived) {
+  if (confirmingChallengeDeleteSeriesId === challenge.id) {
+    actionsHTML = `
+      <span class="challenge-card__delete-confirm">Delete every occurrence in this series?</span>
+      <button type="button" class="btn-sm btn-delete" data-action="delete-series-confirm">Delete series</button>
+      <button type="button" class="btn-sm btn-secondary" data-action="delete-series-cancel">Keep series</button>
+    `;
+  } else if (challenge.archived) {
     actionsHTML = `
       <button class="btn-sm btn-secondary" data-action="unarchive">Restore</button>
-      <button class="btn-sm btn-delete" data-action="delete">Delete</button>
+      <details class="challenge-card__more">
+        <summary aria-label="More actions for ${escapeAttribute(challenge.title)}">More</summary>
+        <div class="challenge-card__more-menu">
+          <button type="button" class="btn-sm btn-delete" data-action="delete">Delete this challenge</button>
+          ${recurrence !== "none" ? `<button type="button" class="btn-sm btn-delete" data-action="delete-series">Delete whole series</button>` : ""}
+        </div>
+      </details>
     `;
   } else if (challenge.completed) {
     actionsHTML = `
       <button class="btn-sm btn-complete" disabled>Done</button>
       <button class="btn-sm btn-secondary" data-action="archive">Archive</button>
-      <button class="btn-sm btn-delete" data-action="delete">Delete</button>
+      <details class="challenge-card__more">
+        <summary aria-label="More actions for ${escapeAttribute(challenge.title)}">More</summary>
+        <div class="challenge-card__more-menu">
+          <button type="button" class="btn-sm btn-delete" data-action="delete">Delete this challenge</button>
+          ${recurrence !== "none" ? `<button type="button" class="btn-sm btn-delete" data-action="delete-series">Delete whole series</button>` : ""}
+        </div>
+      </details>
     `;
   } else {
     actionsHTML = `
-      <button class="btn-sm btn-complete" data-action="complete">Complete</button>
-      <button class="btn-sm btn-delete" data-action="delete">Delete</button>
+      <button class="btn-sm btn-complete challenge-card__complete" data-action="complete">${renderAppIcon("check")} Complete</button>
+      ${showEdit ? `<button type="button" class="btn-sm btn-secondary challenge-card__edit" data-action="edit">Edit</button>` : ""}
+      <details class="challenge-card__more">
+        <summary class="challenge-card__more-trigger" aria-label="More actions for ${escapeAttribute(challenge.title)}">More <span aria-hidden="true">⌄</span></summary>
+        <div class="challenge-card__more-menu">
+          <button type="button" class="btn-sm btn-delete" data-action="delete">Delete this challenge</button>
+          ${recurrence !== "none" ? `<button type="button" class="btn-sm btn-delete" data-action="delete-series">Delete whole series</button>` : ""}
+        </div>
+      </details>
     `;
   }
 
   return `
-    <div class="card challenge-card ${challenge.completed ? "is-completed" : ""} ${challenge.archived ? "is-archived" : ""}" data-id="${escapeAttribute(challenge.id)}">
-      <div class="challenge-card__info">
-        <span class="challenge-card__title">${escapeHTML(challenge.title)}</span>
-        <span class="challenge-card__xp">+${xpValue} XP</span>
-        <span class="difficulty-tag difficulty-${difficulty}">${difficultyLabel}</span>
-        <span class="category-tag" title="${category.label}">${category.icon} ${category.label}</span>
-        ${recurrenceTag}
-        ${urgencyTag}
-        ${
-          challenge.isLockIn
-            ? `<span class="challenge-card__date">⏱️ ${
-                actualMinutes ? `Locked in ${actualMinutes}m` : `Target ${targetMinutes}m`
-              }</span>`
-            : ""
-        }
-        ${!challenge.completed && !challenge.isLockIn ? `
-            <span class="challenge-card__date">📅 ${dateLabel}</span>
-          ` : ""}
+    <article class="card challenge-card ${challenge.completed ? "is-completed" : ""} ${challenge.archived ? "is-archived" : ""} ${isEditing ? "is-editing" : ""}" data-id="${escapeAttribute(challenge.id)}">
+      <div class="challenge-card__main">
+        <div class="challenge-card__info">
+          <div class="challenge-card__title-line">
+            <h3 class="challenge-card__title">${escapeHTML(challenge.title)}</h3>
+            <span class="challenge-card__xp">+${xpValue} XP</span>
+          </div>
+          <div class="challenge-card__meta">
+            <span class="difficulty-tag difficulty-${difficulty}">${difficultyLabel}</span>
+            <span class="category-tag" title="${category.label}">${renderAppIcon(category.icon)} ${category.label}</span>
+            ${recurrenceTag}
+            ${urgencyTag}
+            ${challenge.isLockIn ? `<span class="challenge-card__date">${renderAppIcon("clock")} ${actualMinutes ? `Locked in ${actualMinutes}m` : `Target ${targetMinutes}m`}</span>` : ""}
+            ${!challenge.completed && !challenge.isLockIn ? `<span class="challenge-card__date">${renderAppIcon("calendar")} ${dateLabel}</span>` : ""}
+          </div>
+        </div>
+        <div class="challenge-card__actions">${actionsHTML}</div>
       </div>
-      <div class="challenge-card__actions">
-        ${actionsHTML}
-      </div>
-    </div>
+      ${isEditing ? `
+        <form class="challenge-edit-form" data-challenge-edit-form="${escapeAttribute(challenge.id)}" novalidate>
+          <label class="challenge-form-field challenge-form-field--title">
+            <span>Challenge name</span>
+            <input name="title" value="${escapeAttribute(challenge.title)}" maxlength="${VALIDATION_RULES.challengeTitle.maxLength}" required>
+          </label>
+          <div class="challenge-edit-form__fields">
+            <label class="challenge-form-field">
+              <span>Difficulty</span>
+              <select name="difficulty">${Object.entries(DIFFICULTY_CONFIG).map(([id, config]) => `<option value="${id}" ${difficulty === id ? "selected" : ""}>${config.label} · ${config.xpValue} XP</option>`).join("")}</select>
+            </label>
+            <label class="challenge-form-field">
+              <span>Category</span>
+              <select name="category">${Object.entries(CATEGORY_CONFIG).filter(([id]) => id !== "lockin").map(([id, config]) => `<option value="${id}" ${(challenge.category || "general") === id ? "selected" : ""}>${config.label}</option>`).join("")}</select>
+            </label>
+            <label class="challenge-form-field">
+              <span>Repeat</span>
+              <select name="recurrence">${Object.entries(RECURRENCE_CONFIG).map(([id, config]) => `<option value="${id}" ${recurrence === id ? "selected" : ""}>${config.label}</option>`).join("")}</select>
+            </label>
+            <label class="challenge-form-field">
+              <span>Due date</span>
+              <input type="date" name="scheduledDate" value="${escapeAttribute(scheduledDate)}" required>
+            </label>
+            ${recurrence !== "none" && challenge.recurrenceSeriesId ? `
+              <label class="challenge-form-field challenge-edit-form__scope">
+                <span>Apply changes to</span>
+                <select name="scope">
+                  <option value="series">This and future challenges</option>
+                  <option value="single">This challenge only</option>
+                </select>
+              </label>
+            ` : ""}
+          </div>
+          <p class="challenge-edit-form__error" role="alert" aria-live="polite"></p>
+          <div class="challenge-edit-form__actions">
+            <button type="submit" class="btn btn-sm">Save changes</button>
+            <button type="button" class="btn-secondary btn-sm" data-action="cancel-edit">Cancel</button>
+          </div>
+        </form>
+      ` : ""}
+    </article>
   `;
 }
 
@@ -5396,7 +6985,7 @@ const TOUR_STEPS = [
     section: "Lock In",
     selector: ".lockin-duration-control",
     title: "Set up a focused session",
-    body: "Name your session, choose a difficulty, and pick a 25, 45, 60, 90-minute, or custom focus block. You can mute Questify notifications for the session; use your device's Focus or Do Not Disturb mode for other apps.",
+    body: "Name your session, choose a difficulty, and pick a 25, 45, 60, 90-minute, or custom focus block. You can mute Questify notifications for the session.",
   },
   {
     view: "notes",
@@ -5444,7 +7033,7 @@ function finishTour(completed = false) {
   saveState();
   isTourActive = false;
   clearTourPositioning();
-  navigateTo("dashboard");
+  navigateTo(isCurrentPolicyAccepted() ? "dashboard" : "consent");
 }
 
 function renderTourOverlay() {
@@ -5561,22 +7150,274 @@ function isCurrentPolicyAccepted() {
     Boolean(state.legalAcceptance.acceptedAt);
 }
 
+let analyticsScriptRequested = false;
+
+function loadAnalyticsAfterConsent() {
+  if (
+    analyticsScriptRequested ||
+    !isCurrentPolicyAccepted() ||
+    isFloatingPopupWindow ||
+    isStickyNoteWindow ||
+    isLockInTimerWindow ||
+    isSessionNoteWindow ||
+    isLockInFocusWindow
+  ) {
+    return;
+  }
+
+  window.dataLayer = window.dataLayer || [];
+  window.dataLayer.push({ "gtm.start": Date.now(), event: "gtm.js" });
+
+  const script = document.createElement("script");
+  script.async = true;
+  script.src = "https://www.googletagmanager.com/gtm.js?id=GTM-PLR36HV7";
+  script.addEventListener("error", () => {
+    analyticsScriptRequested = false;
+    console.error("Google Tag Manager could not be loaded.");
+  }, { once: true });
+
+  analyticsScriptRequested = true;
+  document.head.appendChild(script);
+}
+
 let confirmingNoteDeleteId = null;
+
+const STICKY_NOTE_CONTENT_LIMIT = 2000;
+const STICKY_NOTE_SCREENSHOT_MAX_LENGTH = 400000;
+const STICKY_NOTE_SCREENSHOT_TOTAL_LIMIT = 1200000;
+const STICKY_NOTE_FORMAT_COMMANDS = new Set([
+  "bold",
+  "italic",
+  "underline",
+  "strikeThrough",
+  "insertUnorderedList",
+]);
+
+function sanitizeStickyNoteHtml(value) {
+  const parsed = new DOMParser().parseFromString(String(value || ""), "text/html");
+  const allowedTags = new Set(["b", "strong", "i", "em", "u", "s", "del", "strike", "ul", "ol", "li", "p", "div", "br"]);
+  const serialize = (node) => {
+    if (node.nodeType === Node.TEXT_NODE) return escapeHTML(node.textContent || "");
+    if (node.nodeType !== Node.ELEMENT_NODE) return "";
+    const tag = node.tagName.toLowerCase();
+    const children = [...node.childNodes].map(serialize).join("");
+    if (tag === "br") return "<br>";
+    if (!allowedTags.has(tag)) return children;
+    return `<${tag}>${children}</${tag}>`;
+  };
+  return [...parsed.body.childNodes].map(serialize).join("").slice(0, 10000);
+}
+
+function getStickyNoteContentHtml(note) {
+  if (typeof note.contentHtml === "string" && note.contentHtml) {
+    return sanitizeStickyNoteHtml(note.contentHtml);
+  }
+  return escapeHTML(note.content || "");
+}
+
+function getStickyNoteScreenshot(note) {
+  const value = note?.screenshotDataUrl;
+  return typeof value === "string" &&
+    value.length <= STICKY_NOTE_SCREENSHOT_MAX_LENGTH &&
+    /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(value)
+    ? value
+    : "";
+}
+
+function saveStickyNoteContent(note, editor) {
+  let text = editor.innerText || editor.textContent || "";
+  if (text.length > STICKY_NOTE_CONTENT_LIMIT) {
+    text = text.slice(0, STICKY_NOTE_CONTENT_LIMIT);
+    editor.textContent = text;
+    if (!editor.dataset.limitNotified) showToast("Sticky notes support up to 2,000 characters.");
+    editor.dataset.limitNotified = "true";
+    note.contentHtml = escapeHTML(text);
+  } else {
+    delete editor.dataset.limitNotified;
+    note.contentHtml = sanitizeStickyNoteHtml(editor.innerHTML);
+  }
+  note.content = text;
+}
+
+function renderStickyNoteContentEditor(note, id) {
+  return `
+    <div
+      id="${escapeAttribute(id)}"
+      class="sticky-note-card__content"
+      data-note-content="${escapeAttribute(note.id)}"
+      contenteditable="true"
+      role="textbox"
+      aria-multiline="true"
+      aria-label="Note content for ${escapeAttribute(note.title || "Untitled note")}"
+      data-placeholder="Write a thought…"
+      spellcheck="true"
+    >${getStickyNoteContentHtml(note)}</div>
+  `;
+}
+
+function renderStickyNoteToolbar(noteId) {
+  return `
+    <div class="sticky-note-card__toolbar" role="toolbar" aria-label="Note formatting">
+      <button type="button" data-note-format="bold" data-note-format-id="${escapeAttribute(noteId)}" aria-label="Bold" title="Bold"><strong>B</strong></button>
+      <button type="button" data-note-format="italic" data-note-format-id="${escapeAttribute(noteId)}" aria-label="Italic" title="Italic"><em>I</em></button>
+      <button type="button" data-note-format="underline" data-note-format-id="${escapeAttribute(noteId)}" aria-label="Underline" title="Underline"><u>U</u></button>
+      <button type="button" data-note-format="strikeThrough" data-note-format-id="${escapeAttribute(noteId)}" aria-label="Strikethrough" title="Strikethrough"><s>S</s></button>
+      <button type="button" data-note-format="insertUnorderedList" data-note-format-id="${escapeAttribute(noteId)}" aria-label="Bulleted list" title="Bulleted list">•</button>
+      <button type="button" class="sticky-note-card__screenshot" data-note-screenshot="${escapeAttribute(noteId)}" aria-label="Capture a screenshot from a chosen screen or window" title="Capture a screenshot from a chosen screen or window">${renderAppIcon("camera")}<span>Screenshot</span></button>
+    </div>
+  `;
+}
+
+function renderStickyNoteScreenshot(note, inPictureInPicture = false) {
+  const screenshot = getStickyNoteScreenshot(note);
+  if (!screenshot) return "";
+  const removeButton = inPictureInPicture
+    ? `<button type="button" data-pip-saved-screenshot-remove="${escapeAttribute(note.id)}">Remove screenshot</button>`
+    : `<button type="button" data-note-screenshot-remove="${escapeAttribute(note.id)}">Remove screenshot</button>`;
+  return `
+    <figure class="sticky-note-screenshot">
+      <img src="${escapeAttribute(screenshot)}" alt="Screenshot attached to ${escapeAttribute(note.title || "sticky note")}" loading="lazy">
+      <figcaption>${removeButton}</figcaption>
+    </figure>
+  `;
+}
+
+async function captureStickyNoteScreenshot(noteId) {
+  if (typeof navigator.mediaDevices?.getDisplayMedia !== "function") {
+    showToast("Screen capture isn't available in this browser.");
+    return;
+  }
+
+  let stream = null;
+  try {
+    stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+    const video = document.createElement("video");
+    video.muted = true;
+    video.playsInline = true;
+    const metadataReady = new Promise((resolve, reject) => {
+      video.addEventListener("loadedmetadata", resolve, { once: true });
+      video.addEventListener("error", reject, { once: true });
+    });
+    video.srcObject = stream;
+    await metadataReady;
+    await video.play();
+    await new Promise((resolve) => {
+      if (typeof video.requestVideoFrameCallback === "function") {
+        video.requestVideoFrameCallback(() => resolve());
+      } else {
+        requestAnimationFrame(() => resolve());
+      }
+    });
+
+    const width = video.videoWidth;
+    const height = video.videoHeight;
+    if (!width || !height) throw new Error("The selected screen has no video frame.");
+
+    let screenshotDataUrl = "";
+    for (const maxDimension of [1280, 960, 640]) {
+      const scale = Math.min(1, maxDimension / Math.max(width, height));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(width * scale));
+      canvas.height = Math.max(1, Math.round(height * scale));
+      const context = canvas.getContext("2d");
+      if (!context) throw new Error("A canvas context was unavailable.");
+      context.drawImage(video, 0, 0, canvas.width, canvas.height);
+      screenshotDataUrl = canvas.toDataURL("image/jpeg", 0.62);
+      if (screenshotDataUrl.length <= STICKY_NOTE_SCREENSHOT_MAX_LENGTH) break;
+    }
+
+    if (screenshotDataUrl.length > STICKY_NOTE_SCREENSHOT_MAX_LENGTH) {
+      showToast("That screenshot is too large to save with this note.");
+      return;
+    }
+    const note = state.notes.find((item) => item.id === noteId);
+    if (!note) {
+      showToast("This note is no longer available.");
+      return;
+    }
+    const otherScreenshotSize = state.notes.reduce((total, item) =>
+      item.id === noteId ? total : total + getStickyNoteScreenshot(item).length, 0);
+    if (otherScreenshotSize + screenshotDataUrl.length > STICKY_NOTE_SCREENSHOT_TOTAL_LIMIT) {
+      showToast("Remove an older screenshot before attaching another one.");
+      return;
+    }
+    const previousScreenshot = note.screenshotDataUrl;
+    const previousUpdatedAt = note.updatedAt;
+    note.screenshotDataUrl = screenshotDataUrl;
+    note.updatedAt = new Date().toISOString();
+    if (!saveState()) {
+      note.screenshotDataUrl = previousScreenshot || "";
+      note.updatedAt = previousUpdatedAt;
+      showToast("Questify couldn't save the screenshot. Check this device's available storage.");
+      return;
+    }
+    syncStickyNotePopupEditor(note);
+    if (lockInPictureInPictureWindow && !lockInPictureInPictureWindow.closed) {
+      renderPictureInPictureContent();
+    }
+    renderView();
+    showToast("Screenshot captured and attached to your note.");
+  } catch (error) {
+    if (error?.name === "NotAllowedError" || error?.name === "AbortError") {
+      showToast("Screenshot capture was canceled.");
+      return;
+    }
+    console.error("Could not capture a sticky-note screenshot:", error);
+    showToast("Questify couldn't capture that screenshot. Please try again.");
+  } finally {
+    stream?.getTracks().forEach((track) => track.stop());
+  }
+}
+
+function removeStickyNoteScreenshot(noteId) {
+  const note = state.notes.find((item) => item.id === noteId);
+  if (!note) {
+    showToast("This note is no longer available.");
+    return;
+  }
+  const previousScreenshot = note.screenshotDataUrl;
+  const previousUpdatedAt = note.updatedAt;
+  note.screenshotDataUrl = "";
+  note.updatedAt = new Date().toISOString();
+  if (!saveState()) {
+    note.screenshotDataUrl = previousScreenshot || "";
+    note.updatedAt = previousUpdatedAt;
+    showToast("Questify couldn't update this note. Check this device's available storage.");
+    return;
+  }
+  renderView();
+  if (lockInPictureInPictureWindow && !lockInPictureInPictureWindow.closed) {
+    renderPictureInPictureContent();
+  }
+  showToast("Screenshot removed from your note.");
+}
 
 function renderStickyNotesPage() {
   const notes = [...state.notes].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const favorites = notes.filter((note) => note.favorite);
+  const otherNotes = notes.filter((note) => !note.favorite);
   return `
     <section class="sticky-notes-page" aria-labelledby="sticky-notes-title">
       <header class="view-heading sticky-notes-heading">
         <div>
           <p class="dashboard-section__eyebrow">YOUR THOUGHTS, IN ONE PLACE</p>
           <h1 id="sticky-notes-title">Sticky Notes</h1>
-          <p class="text-muted">Pin notes into the same always-on-top window as your timer. Each note can be pinned or unpinned independently; support varies by browser.</p>
         </div>
         <button type="button" class="btn" id="create-sticky-note">＋ New note</button>
       </header>
       ${notes.length
-        ? `<div class="sticky-notes-grid">${notes.map((note) => renderStickyNoteCard(note)).join("")}</div>`
+        ? `${favorites.length ? `
+              <section class="sticky-notes-group" aria-labelledby="favorite-notes-title">
+                <h2 id="favorite-notes-title">Favorites</h2>
+                <div class="sticky-notes-grid">${favorites.map((note) => renderStickyNoteCard(note)).join("")}</div>
+              </section>
+            ` : ""}
+            ${otherNotes.length ? `
+              <section class="sticky-notes-group" aria-labelledby="all-notes-title">
+                ${favorites.length ? `<h2 id="all-notes-title">All notes</h2>` : ""}
+                <div class="sticky-notes-grid">${otherNotes.map((note) => renderStickyNoteCard(note)).join("")}</div>
+              </section>
+            ` : ""}`
         : `<div class="card sticky-notes-empty">
             <span class="sticky-notes-empty__icon" aria-hidden="true">▤</span>
             <h2>Your note space is clear</h2>
@@ -5614,7 +7455,9 @@ function renderStickyNotePopup() {
         <label class="sr-only" for="note-window-title">Note title</label>
         <input id="note-window-title" class="sticky-note-card__title" type="text" maxlength="80" value="${escapeAttribute(note.title)}" data-note-title="${escapeAttribute(note.id)}" aria-label="Note title">
         <label class="sr-only" for="note-window-content">Note content</label>
-        <textarea id="note-window-content" data-note-content="${escapeAttribute(note.id)}" maxlength="2000" rows="8" placeholder="Write a thought…">${escapeHTML(note.content)}</textarea>
+        ${renderStickyNoteContentEditor(note, "note-window-content")}
+        ${renderStickyNoteScreenshot(note)}
+        ${renderStickyNoteToolbar(note.id)}
         <div class="sticky-note-card__colors" role="group" aria-label="Note color">
           ${LOCKIN_NOTE_COLORS.map(({ value, label }) => `
             <button type="button" class="lockin-note-swatch ${color === value ? "is-selected" : ""}" data-note-color-id="${escapeAttribute(note.id)}" data-note-color="${value}" aria-label="${label}" aria-pressed="${color === value}" style="--swatch-color:${value}"></button>
@@ -5673,7 +7516,7 @@ function syncSavedNotePictureInPicture() {
     const title = pipWindow.document.querySelector(`[data-pip-saved-title="${CSS.escape(note.id)}"]`);
     if (title && pipWindow.document.activeElement !== title) title.value = note.title;
     const content = pipWindow.document.querySelector(`[data-pip-saved-content="${CSS.escape(note.id)}"]`);
-    if (content && pipWindow.document.activeElement !== content) content.value = note.content;
+    if (content && pipWindow.document.activeElement !== content) content.innerHTML = getStickyNoteContentHtml(note);
     const updated = pipWindow.document.querySelector(`[data-pip-saved-updated="${CSS.escape(note.id)}"]`);
     if (updated) updated.textContent = `Updated ${formatRelativeTime(note.updatedAt)}`;
     card?.querySelectorAll("[data-pip-saved-color]").forEach((button) => {
@@ -5693,7 +7536,7 @@ function syncStickyNotePopupEditor(note) {
   const content = [...document.querySelectorAll("[data-note-content]")]
     .find((input) => input.dataset.noteContent === note.id);
   if (title && document.activeElement !== title) title.value = note.title;
-  if (content && document.activeElement !== content) content.value = note.content;
+  if (content && document.activeElement !== content) content.innerHTML = getStickyNoteContentHtml(note);
   const card = [...document.querySelectorAll("[data-note-card]")]
     .find((element) => element.dataset.noteCard === note.id);
   const updated = card?.querySelector(".sticky-note-card__updated");
@@ -5762,11 +7605,23 @@ function renderFloatingPopupItem(item) {
     <article class="floating-tool-card floating-tool-card--note" style="--lockin-note-color:${color};--lockin-note-ink:${getLockInNoteInk(color)}">
       <div class="floating-tool-card__heading">
         <label class="sr-only" for="floating-saved-note-title-${escapeAttribute(note.id)}">Note title</label>
-        <input id="floating-saved-note-title-${escapeAttribute(note.id)}" type="text" maxlength="80" value="${escapeAttribute(note.title)}" data-floating-saved-title="${escapeAttribute(note.id)}">
+        <input id="floating-saved-note-title-${escapeAttribute(note.id)}" type="text" maxlength="80" value="${escapeAttribute(note.title)}" data-floating-saved-title="${escapeAttribute(note.id)}" data-note-title="${escapeAttribute(note.id)}">
         <button type="button" class="btn-secondary btn-sm" data-floating-remove="${escapeAttribute(item.kind)}" data-floating-item-id="${escapeAttribute(item.id)}">Unpin</button>
       </div>
-      <label class="sr-only" for="floating-saved-note-content-${escapeAttribute(note.id)}">Note content</label>
-      <textarea id="floating-saved-note-content-${escapeAttribute(note.id)}" data-floating-saved-content="${escapeAttribute(note.id)}" maxlength="2000" placeholder="Write a thought…">${escapeHTML(note.content)}</textarea>
+      <div
+        id="floating-saved-note-content-${escapeAttribute(note.id)}"
+        class="sticky-note-card__content"
+        data-floating-saved-content="${escapeAttribute(note.id)}"
+        data-note-content="${escapeAttribute(note.id)}"
+        contenteditable="true"
+        role="textbox"
+        aria-multiline="true"
+        aria-label="Note content"
+        data-placeholder="Write a thought…"
+        spellcheck="true"
+      >${getStickyNoteContentHtml(note)}</div>
+      ${renderStickyNoteScreenshot(note)}
+      ${renderStickyNoteToolbar(note.id)}
       <div class="floating-tool-colors" role="group" aria-label="Sticky note color">
         ${LOCKIN_NOTE_COLORS.map(({ value, label }) => `<button type="button" class="lockin-note-swatch ${color === value ? "is-selected" : ""}" data-floating-saved-color="${escapeAttribute(note.id)}" data-color="${value}" aria-label="${label}" aria-pressed="${color === value}" style="--swatch-color:${value}"></button>`).join("")}
         <label class="lockin-sticky-note__custom">Custom<input type="color" value="${color}" data-floating-saved-custom="${escapeAttribute(note.id)}" aria-label="Choose a custom sticky note color"></label>
@@ -5856,12 +7711,13 @@ function syncFloatingPopupEditors(targetDocument = document) {
       const content = [...targetDocument.querySelectorAll("[data-floating-saved-content]")]
         .find((input) => input.dataset.floatingSavedContent === item.id);
       if (title && targetDocument.activeElement !== title) title.value = note.title;
-      if (content && targetDocument.activeElement !== content) content.value = note.content;
+      if (content && targetDocument.activeElement !== content) content.innerHTML = getStickyNoteContentHtml(note);
     }
   });
 }
 
 function attachFloatingPopupHandlers(targetDocument = document) {
+  attachStickyNoteEditorHandlers(targetDocument);
   targetDocument.querySelectorAll("[data-floating-pip-toggle]").forEach((button) => {
     button.addEventListener("click", toggleFloatingPopupPictureInPicture);
   });
@@ -5913,24 +7769,6 @@ function attachFloatingPopupHandlers(targetDocument = document) {
   });
   targetDocument.querySelectorAll("[data-floating-session-save]").forEach((button) => {
     button.addEventListener("click", saveLockInNoteToLibrary);
-  });
-  targetDocument.querySelectorAll("[data-floating-saved-title]").forEach((input) => {
-    input.addEventListener("input", () => {
-      const note = state.notes.find((savedNote) => savedNote.id === input.dataset.floatingSavedTitle);
-      if (!note) return;
-      note.title = input.value.slice(0, 80);
-      note.updatedAt = new Date().toISOString();
-      saveState();
-    });
-  });
-  targetDocument.querySelectorAll("[data-floating-saved-content]").forEach((input) => {
-    input.addEventListener("input", () => {
-      const note = state.notes.find((savedNote) => savedNote.id === input.dataset.floatingSavedContent);
-      if (!note) return;
-      note.content = input.value.slice(0, 2000);
-      note.updatedAt = new Date().toISOString();
-      saveState();
-    });
   });
   targetDocument.querySelectorAll("[data-floating-saved-color]").forEach((button) => {
     button.addEventListener("click", () => {
@@ -6133,22 +7971,20 @@ function returnToQuestifyFromPopup() {
 function renderStickyNoteCard(note) {
   const color = /^#[0-9a-f]{6}$/i.test(note.color || "") ? note.color : "#fff1a8";
   const confirmingDelete = confirmingNoteDeleteId === note.id;
-  const pinnedNote = getFloatingWidget("note");
-  const isPinnedInQuestify = pinnedNote?.mode === "app" &&
-    pinnedNote.kind === "saved" &&
-    pinnedNote.id === note.id &&
-    pinnedNote.ownerId === appWindowId;
   const isPinnedAboveWindows = isPictureInPictureItemPinned({ kind: "saved-note", id: note.id });
   return `
-    <article class="sticky-note-card ${isPinnedInQuestify || isPinnedAboveWindows ? "is-pinned" : ""}" data-note-card="${escapeAttribute(note.id)}" style="--lockin-note-color:${color};--lockin-note-ink:${getLockInNoteInk(color)}">
+    <article class="sticky-note-card ${isPinnedAboveWindows ? "is-pinned" : ""}" data-note-card="${escapeAttribute(note.id)}" style="--lockin-note-color:${color};--lockin-note-ink:${getLockInNoteInk(color)}">
       <div class="sticky-note-card__header">
-        <span class="sticky-note-card__pin-indicator">${isPinnedAboveWindows ? "Pinned above windows" : isPinnedInQuestify ? "Pinned in Questify" : "Sticky note"}</span>
+        <span class="sticky-note-card__pin-indicator">${isPinnedAboveWindows ? "Pinned above windows" : "Sticky note"}</span>
         <span class="sticky-note-card__updated">${escapeHTML(formatRelativeTime(note.updatedAt))}</span>
+        <button type="button" class="sticky-note-favorite ${note.favorite ? "is-favorite" : ""}" data-note-favorite="${escapeAttribute(note.id)}" aria-label="${note.favorite ? "Remove from" : "Add to"} favorites: ${escapeAttribute(note.title)}" aria-pressed="${Boolean(note.favorite)}" title="${note.favorite ? "Remove from favorites" : "Add to favorites"}">${note.favorite ? "★" : "☆"}</button>
       </div>
       <label class="sr-only" for="note-title-${escapeAttribute(note.id)}">Note title</label>
       <input id="note-title-${escapeAttribute(note.id)}" class="sticky-note-card__title" type="text" maxlength="80" value="${escapeAttribute(note.title)}" data-note-title="${escapeAttribute(note.id)}" aria-label="Note title">
       <label class="sr-only" for="note-content-${escapeAttribute(note.id)}">Note content</label>
-      <textarea id="note-content-${escapeAttribute(note.id)}" data-note-content="${escapeAttribute(note.id)}" maxlength="2000" rows="5" placeholder="Write a thought…">${escapeHTML(note.content)}</textarea>
+      ${renderStickyNoteContentEditor(note, `note-content-${note.id}`)}
+      ${renderStickyNoteScreenshot(note)}
+      ${renderStickyNoteToolbar(note.id)}
       <div class="sticky-note-card__colors" role="group" aria-label="Note color">
         ${LOCKIN_NOTE_COLORS.map(({ value, label }) => `
           <button type="button" class="lockin-note-swatch ${color === value ? "is-selected" : ""}" data-note-color-id="${escapeAttribute(note.id)}" data-note-color="${value}" aria-label="${label}" aria-pressed="${color === value}" style="--swatch-color:${value}"></button>
@@ -6156,7 +7992,6 @@ function renderStickyNoteCard(note) {
         <label class="lockin-sticky-note__custom">Custom<input type="color" value="${color}" data-note-custom-color="${escapeAttribute(note.id)}" aria-label="Choose a custom note color"></label>
       </div>
       <div class="sticky-note-card__actions">
-        <button type="button" class="btn-secondary btn-sm" data-note-pin-app="${escapeAttribute(note.id)}">${isPinnedInQuestify ? "Unpin in Questify" : "Pin in Questify"}</button>
         <button type="button" class="btn-secondary btn-sm" data-note-pip="${escapeAttribute(note.id)}">${isPinnedAboveWindows ? "Unpin note" : "Pin above windows"}</button>
         ${confirmingDelete
           ? `<span class="sticky-note-card__confirm">Delete this note?</span>
@@ -6176,7 +8011,10 @@ function attachStickyNotesHandlers() {
       id: generateId(),
       title: "New note",
       content: "",
+      contentHtml: "",
+      screenshotDataUrl: "",
       color: getRandomLockInNoteColor(),
+      favorite: false,
       createdAt: now,
       updatedAt: now,
     };
@@ -6200,17 +8038,13 @@ function attachStickyNotesHandlers() {
   document.querySelectorAll("[data-note-pip]").forEach((button) => {
     button.addEventListener("click", () => toggleSavedNotePictureInPicture(button.dataset.notePip));
   });
-  document.querySelectorAll("[data-note-pin-app]").forEach((button) => {
+  document.querySelectorAll("[data-note-favorite]").forEach((button) => {
     button.addEventListener("click", () => {
-      const pinnedNote = getFloatingWidget("note");
-      if (pinnedNote?.mode === "app" &&
-          pinnedNote.kind === "saved" &&
-          pinnedNote.id === button.dataset.notePinApp &&
-          pinnedNote.ownerId === appWindowId) {
-        setFloatingWidget("note", null);
-      } else {
-        setFloatingWidget("note", { mode: "app", kind: "saved", id: button.dataset.notePinApp });
-      }
+      const note = state.notes.find((item) => item.id === button.dataset.noteFavorite);
+      if (!note) return;
+      note.favorite = !note.favorite;
+      note.updatedAt = new Date().toISOString();
+      saveState();
       renderView();
     });
   });
@@ -6240,14 +8074,14 @@ function attachStickyNotesHandlers() {
   });
 }
 
-function attachStickyNoteEditorHandlers() {
-  document.querySelectorAll("[data-note-title], [data-note-content]").forEach((input) => {
+function attachStickyNoteEditorHandlers(root = document) {
+  root.querySelectorAll("[data-note-title], [data-note-content]").forEach((input) => {
     input.addEventListener("input", () => {
       const noteId = input.dataset.noteTitle || input.dataset.noteContent;
       const note = state.notes.find((item) => item.id === noteId);
       if (!note) return;
       if (input.hasAttribute("data-note-title")) note.title = input.value.slice(0, 80);
-      else note.content = input.value.slice(0, 2000);
+      else saveStickyNoteContent(note, input);
       note.updatedAt = new Date().toISOString();
       const card = input.closest("[data-note-card]");
       const updatedLabel = card?.querySelector(".sticky-note-card__updated");
@@ -6257,6 +8091,39 @@ function attachStickyNoteEditorHandlers() {
       syncStickyNotePopupEditor(note);
       syncSavedNotePictureInPicture();
     });
+  });
+
+  root.querySelectorAll("[data-note-format-id]").forEach((button) => {
+    button.addEventListener("pointerdown", (event) => event.preventDefault());
+    button.addEventListener("click", () => {
+      const command = button.dataset.noteFormat;
+      const editor = root.querySelector(`[data-note-content="${CSS.escape(button.dataset.noteFormatId)}"]`);
+      if (!editor || !STICKY_NOTE_FORMAT_COMMANDS.has(command)) return;
+      const editorDocument = editor.ownerDocument;
+      if (typeof editorDocument.execCommand !== "function") {
+        showToast("Text formatting isn't available in this browser.");
+        return;
+      }
+      editor.focus();
+      try {
+        if (!editorDocument.execCommand(command, false)) {
+          showToast("Questify couldn't apply that text format.");
+          return;
+        }
+      } catch (error) {
+        console.error("Could not format sticky-note content:", error);
+        showToast("Questify couldn't apply that text format.");
+        return;
+      }
+      editor.dispatchEvent(new editorDocument.defaultView.Event("input", { bubbles: true }));
+    });
+  });
+
+  root.querySelectorAll("[data-note-screenshot]").forEach((button) => {
+    button.addEventListener("click", () => captureStickyNoteScreenshot(button.dataset.noteScreenshot));
+  });
+  root.querySelectorAll("[data-note-screenshot-remove]").forEach((button) => {
+    button.addEventListener("click", () => removeStickyNoteScreenshot(button.dataset.noteScreenshotRemove));
   });
 }
 
@@ -6291,34 +8158,26 @@ const views = {
     <section class="consent-screen" aria-labelledby="consent-title">
       <div class="consent-card card">
         <img src="logo.svg" alt="Questify" class="consent-logo" width="64" height="64">
-        <p class="dashboard-section__eyebrow">GETTING STARTED</p>
-        <h1 id="consent-title">Review and accept</h1>
-        <p class="text-muted consent-intro">Questify stores your progress in this browser on this device. Review the documents below and confirm you understand them before continuing.</p>
+        <p class="dashboard-section__eyebrow">ONE LAST STEP</p>
+        <h1 id="consent-title">Your data. Your choice.</h1>
+        <p class="text-muted consent-intro">Your progress stays in this browser. Analytics loads only after you agree. Review the policies, then continue when you're ready.</p>
         <div class="consent-document-links">
           <a class="consent-document-link" href="privacy.html" target="_blank" rel="noopener">
-            <span><strong>Read the Privacy Policy</strong><small>How your data is stored, used, and protected on this device · Opens in a new tab</small></span><span aria-hidden="true">↗</span>
+            <span><strong>Privacy Policy</strong><small>What stays on your device and what analytics may process</small></span><span aria-hidden="true">↗</span>
           </a>
           <a class="consent-document-link" href="terms.html" target="_blank" rel="noopener">
-            <span><strong>Read the Terms of Service</strong><small>How Questify works, what to expect, and your responsibilities · Opens in a new tab</small></span><span aria-hidden="true">↗</span>
+            <span><strong>Terms of Service</strong><small>How Questify works and what to expect</small></span><span aria-hidden="true">↗</span>
           </a>
         </div>
         <form id="consent-form" novalidate>
-          <fieldset class="consent-agreements" aria-describedby="consent-instructions consent-error">
-            <legend>Review and confirm</legend>
-            <p class="consent-instructions" id="consent-instructions">Confirm both items below to continue.</p>
-            <label class="consent-check">
-              <input type="checkbox" name="privacy" required aria-describedby="consent-instructions consent-error" aria-invalid="false">
-              <span>I have read and understood the <a href="privacy.html" target="_blank" rel="noopener" aria-label="Privacy Policy, opens in a new tab">Privacy Policy</a>.</span>
-            </label>
-            <label class="consent-check">
-              <input type="checkbox" name="terms" required aria-describedby="consent-instructions consent-error" aria-invalid="false">
-              <span>I have read and accepted the <a href="terms.html" target="_blank" rel="noopener" aria-label="Terms of Service, opens in a new tab">Terms of Service</a>.</span>
-            </label>
-          </fieldset>
+          <label class="consent-check">
+            <input type="checkbox" name="policies" required aria-describedby="consent-error" aria-invalid="false">
+            <span>I agree to the <a href="privacy.html" target="_blank" rel="noopener">Privacy Policy</a> and <a href="terms.html" target="_blank" rel="noopener">Terms of Service</a>.</span>
+          </label>
           <p class="consent-error" id="consent-error" role="alert" aria-live="assertive"></p>
-          <button type="submit" class="btn">Continue</button>
+          <button type="submit" class="btn">Agree and continue</button>
+          <p class="consent-footnote">Both policies open in a new tab. Your choice is saved on this device.</p>
         </form>
-        <p class="consent-version">Document version ${LEGAL_POLICY_VERSION}</p>
       </div>
     </section>
   `,
@@ -6349,7 +8208,6 @@ const views = {
       <div>
         <p class="dashboard-section__eyebrow">FOCUS ON ONE THING</p>
         <h2>Lock In</h2>
-        <p class="text-muted">Choose a focus block, quiet Questify notifications if you like, and keep your session in view.</p>
       </div>
     </section>
     ${renderLockInPanel()}
@@ -6358,11 +8216,10 @@ const views = {
     <section class="dashboard-hero">
       <div class="dashboard-greeting">
         <p class="dashboard-greeting__date">${new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" }).format(new Date())}</p>
-        <h2>Welcome back, ${escapeHTML(state.user.name)}</h2>
-        <p class="text-muted">Small wins add up. Here's your day at a glance.</p>
+        <h2>Your day, in focus</h2>
       </div>
       <div class="dashboard-level-chip" aria-label="Level ${state.user.level}">
-        <span>YOUR LEVEL</span>
+        <span>Level</span>
         <strong>${state.user.level}</strong>
       </div>
     </section>
@@ -6376,35 +8233,13 @@ const views = {
     <section class="dashboard-section" aria-labelledby="dashboard-today-title">
       <div class="dashboard-section__heading">
         <div>
-          <p class="dashboard-section__eyebrow">YOUR DAILY SNAPSHOT</p>
-          <h3 id="dashboard-today-title">Challenges</h3>
+          <h3 id="dashboard-today-title">Daily progress</h3>
         </div>
       </div>
       <div class="dashboard-overview-grid">
-        ${renderTodaySummaryCard()}
-        ${(() => {
-          const goal = getDailyGoalProgress();
-          const dueCount = getOverdueChallenges().length + getDueTodayChallenges().length;
-          return `
-            <div class="card dashboard-today-stats" aria-label="Today's challenge summary">
-              <div class="dashboard-today-stats__item">
-                <span class="dashboard-today-stats__icon" aria-hidden="true">✅</span>
-                <span class="dashboard-today-stats__value">${getTodayCompletedCount()}</span>
-                <span class="text-muted">completed today</span>
-              </div>
-              <div class="dashboard-today-stats__item">
-                <span class="dashboard-today-stats__icon" aria-hidden="true">🎯</span>
-                <span class="dashboard-today-stats__value">${Math.max(0, goal.goal - goal.completed)}</span>
-                <span class="text-muted">to reach your goal</span>
-              </div>
-              <div class="dashboard-today-stats__item">
-                <span class="dashboard-today-stats__icon" aria-hidden="true">📌</span>
-                <span class="dashboard-today-stats__value">${dueCount}</span>
-                <span class="text-muted">due or overdue</span>
-              </div>
-            </div>
-          `;
-        })()}
+        <section class="card dashboard-progress-panel" aria-label="Daily goal">
+          ${renderTodaySummaryCard()}
+        </section>
       </div>
     </section>
 
@@ -6414,23 +8249,15 @@ const views = {
       const undoneCount = overdue.length + dueToday.length;
 
       if (undoneCount === 0) {
-        return `
-          <div class="card dashboard-all-done" role="status">
-            <div class="dashboard-all-done__icon" aria-hidden="true">✨</div>
-            <div class="dashboard-all-done__copy">
-              <div class="dashboard-all-done__title">You're clear for today</div>
-              <div class="text-muted">No overdue or scheduled challenges. Take a breath or plan your next small win.</div>
-            </div>
-          </div>
-        `;
+        return "";
       }
 
       const overdueSection =
         overdue.length > 0
           ? `
-            <h4 class="dashboard-subsection-title dashboard-subsection-title--overdue">⚠️ Overdue (${overdue.length})</h4>
+            <h4 class="dashboard-subsection-title dashboard-subsection-title--overdue">${renderAppIcon("alert")} Overdue (${overdue.length})</h4>
             <div id="dashboard-overdue-list" class="challenge-list">
-              ${overdue.map(renderChallengeCard).join("")}
+              ${overdue.map((challenge) => renderChallengeCard(challenge, { showEdit: false })).join("")}
             </div>
           `
           : "";
@@ -6440,24 +8267,43 @@ const views = {
           ? `
             <h4 class="dashboard-subsection-title">Due Today (${dueToday.length})</h4>
             <div id="dashboard-due-today-list" class="challenge-list">
-              ${dueToday.map(renderChallengeCard).join("")}
+              ${dueToday.map((challenge) => renderChallengeCard(challenge, { showEdit: false })).join("")}
             </div>
           `
           : "";
 
-      return overdueSection + dueTodaySection;
+      return `
+        <section class="dashboard-section dashboard-due-section" aria-labelledby="dashboard-due-title">
+          <div class="dashboard-section__heading dashboard-due-section__heading">
+            <div>
+              <p class="dashboard-section__eyebrow">KEEP YOUR MOMENTUM</p>
+              <h3 id="dashboard-due-title">Challenges to tackle</h3>
+            </div>
+            <button type="button" class="btn-secondary btn-sm" data-navigate="challenges">All challenges</button>
+          </div>
+          ${overdueSection}
+          ${dueTodaySection}
+        </section>
+      `;
     })()}
 
     <section class="dashboard-section dashboard-section--tasks" aria-label="Add a challenge">
       <form id="quick-add-form" class="quick-add-form" novalidate>
-        <label for="quick-add-input" class="quick-add-form__label">Add a small win</label>
+        <div class="quick-add-form__heading">
+          <label for="quick-add-input" class="quick-add-form__label">Add a challenge</label>
+          <button type="button" class="btn-secondary btn-sm" data-navigate="challenges">Full challenge setup</button>
+        </div>
         <div class="quick-add-form__controls">
           <input
             type="text"
             id="quick-add-input"
-            placeholder="e.g. Stretch for 5 minutes"
+            placeholder="What would feel like a win?"
             autocomplete="off"
           />
+          <label class="sr-only" for="quick-add-recurrence">Repeat schedule</label>
+          <select id="quick-add-recurrence" class="date-input quick-add-form__repeat">
+            ${Object.entries(RECURRENCE_CONFIG).map(([id, config]) => `<option value="${id}">${config.label}</option>`).join("")}
+          </select>
           <button type="submit" class="btn">Add challenge</button>
         </div>
       </form>
@@ -6466,7 +8312,6 @@ const views = {
     <section class="dashboard-section" aria-labelledby="dashboard-progress-title">
       <div class="dashboard-section__heading">
         <div>
-          <p class="dashboard-section__eyebrow">YOUR MOMENTUM</p>
           <h3 id="dashboard-progress-title">Progress &amp; consistency</h3>
         </div>
       </div>
@@ -6488,7 +8333,6 @@ const views = {
           <div class="dashboard-card-heading">
             <div>
               <h4>Last 7 days</h4>
-              <p class="text-muted">Daily habit completion, at a glance.</p>
             </div>
           </div>
           ${renderActivityStrip()}
@@ -6519,8 +8363,7 @@ const views = {
       <div class="card dashboard-category-card">
         <div class="dashboard-card-heading">
           <div>
-            <p class="dashboard-section__eyebrow">WEEKLY INSIGHT</p>
-            <h4>Category balance</h4>
+            <h4>Weekly activity by category</h4>
           </div>
           <span class="dashboard-card-heading__icon" aria-hidden="true">◒</span>
         </div>
@@ -6529,10 +8372,9 @@ const views = {
       <div class="dashboard-badges-card">
         <div class="dashboard-card-heading">
           <div>
-            <p class="dashboard-section__eyebrow">KEEP IT UP</p>
             <h4>Recent badges</h4>
           </div>
-          <span class="dashboard-card-heading__icon" aria-hidden="true">🏅</span>
+          <span class="dashboard-card-heading__icon" aria-hidden="true">${renderAppIcon("award")}</span>
         </div>
         <div class="badge-preview-strip">
       ${
@@ -6546,7 +8388,7 @@ const views = {
                 if (!badge) return "";
                 return `
                   <div class="card badge-card is-unlocked">
-                    <div class="badge-card__icon">${badge.icon}</div>
+                    <div class="badge-card__icon">${renderBadgeIcon(badge)}</div>
                     <div class="badge-card__name">${badge.name}</div>
                   </div>
                 `;
@@ -6557,57 +8399,85 @@ const views = {
       </div>
     </section>
   `,
-  challenges: () => `
+  challenges: () => {
+    const regularChallengeCount = state.challenges.filter((challenge) => !challenge.isLockIn).length;
+    const showChallengeFilters = regularChallengeCount > 2;
+    if (!showChallengeFilters) {
+      statusFilter = "all";
+      dueFilter = "all";
+      searchQuery = "";
+    }
+    return `
     <section class="view-heading">
       <div>
         <p class="dashboard-section__eyebrow">PLAN YOUR NEXT WIN</p>
         <h2>Challenges</h2>
-        <p class="text-muted">Turn the things you want to do into clear, achievable steps.</p>
       </div>
     </section>
 
-    <form id="add-challenge-form" class="add-challenge-form" novalidate>
-      <label for="add-challenge-input" class="sr-only">New challenge title</label>
-      <input
-        type="text"
-        id="add-challenge-input"
-        placeholder="e.g. Read for 20 minutes"
-        autocomplete="off"
-        maxlength="60"
-        aria-required="true"
-      />
-      <label for="add-challenge-difficulty" class="sr-only">Difficulty</label>
-      <select id="add-challenge-difficulty" class="difficulty-select">
-        <option value="easy">Easy · 10 XP</option>
-        <option value="medium">Medium · 20 XP</option>
-        <option value="hard">Hard · 35 XP</option>
-      </select>
-      <label for="add-challenge-category" class="sr-only">Category</label>
-      <select id="add-challenge-category" class="difficulty-select">
-        ${Object.entries(CATEGORY_CONFIG)
-          .filter(([id]) => id !== "lockin")
-          .map(([id, cfg]) => `<option value="${id}">${cfg.icon} ${cfg.label}</option>`)
-          .join("")}
-      </select>
-      <label for="add-challenge-recurrence" class="sr-only">Repeats</label>
-      <select id="add-challenge-recurrence" class="difficulty-select">
-        ${Object.entries(RECURRENCE_CONFIG)
-          .map(([id, cfg]) => `<option value="${id}">${cfg.label}</option>`)
-          .join("")}
-      </select>
-      <label for="add-challenge-date" class="sr-only">Scheduled date</label>
-      <input
-        type="date"
-        id="add-challenge-date"
-        class="date-input"
-        value="${getTodayDateString()}"
-      />
-      <button type="submit" class="btn">Add</button>
-    </form>
-    <p class="error-text" id="add-challenge-error"></p>
-    <p class="char-counter" id="add-challenge-counter">0/50</p>
+    <section class="challenge-composer" aria-labelledby="challenge-composer-title">
+      <div class="challenge-composer__heading">
+        <div>
+          <p class="dashboard-section__eyebrow">MAKE IT ACTIONABLE</p>
+          <h3 id="challenge-composer-title">Create a challenge</h3>
+          <p>Set a date, then choose one-time, daily, or weekly. Repeating challenges renew when completed.</p>
+        </div>
+      </div>
+      <form id="add-challenge-form" class="add-challenge-form" novalidate>
+        <label class="challenge-form-field challenge-form-field--title" for="add-challenge-input">
+          <span>Challenge name <small class="char-counter" id="add-challenge-counter">0/50</small></span>
+          <input
+            type="text"
+            id="add-challenge-input"
+            placeholder="e.g. Read for 20 minutes"
+            autocomplete="off"
+            maxlength="${VALIDATION_RULES.challengeTitle.maxLength}"
+            aria-required="true"
+            aria-describedby="add-challenge-error"
+          />
+        </label>
+        <div class="challenge-form-options">
+          <label class="challenge-form-field" for="add-challenge-difficulty">
+            <span>Difficulty</span>
+            <select id="add-challenge-difficulty" class="difficulty-select">
+              <option value="easy">Easy · 10 XP</option>
+              <option value="medium">Medium · 20 XP</option>
+              <option value="hard">Hard · 35 XP</option>
+            </select>
+          </label>
+          <label class="challenge-form-field" for="add-challenge-category">
+            <span>Category</span>
+            <select id="add-challenge-category" class="difficulty-select">
+              ${Object.entries(CATEGORY_CONFIG)
+                .filter(([id]) => id !== "lockin")
+                .map(([id, cfg]) => `<option value="${id}">${cfg.label}</option>`)
+                .join("")}
+            </select>
+          </label>
+          <label class="challenge-form-field" for="add-challenge-recurrence">
+            <span>Repeat</span>
+            <select id="add-challenge-recurrence" class="difficulty-select">
+              ${Object.entries(RECURRENCE_CONFIG)
+                .map(([id, cfg]) => `<option value="${id}">${cfg.label}</option>`)
+                .join("")}
+            </select>
+          </label>
+          <label class="challenge-form-field" for="add-challenge-date">
+            <span>Due date</span>
+            <input
+              type="date"
+              id="add-challenge-date"
+              class="date-input"
+              value="${getTodayDateString()}"
+            />
+          </label>
+          <button type="submit" class="btn challenge-form-submit">Add challenge</button>
+        </div>
+        <p class="error-text" id="add-challenge-error" role="alert" aria-live="polite"></p>
+      </form>
+    </section>
 
-    <div class="filter-bar">
+    ${showChallengeFilters ? `<div class="filter-bar">
       <label for="search-input" class="sr-only">Search challenges</label>
       <input
         type="text"
@@ -6617,23 +8487,24 @@ const views = {
         autocomplete="off"
         value="${escapeHTML(searchQuery)}"
       />
-      <div class="filter-buttons">
+      <div class="filter-buttons" role="group" aria-label="Filter by status">
         <button class="filter-btn ${statusFilter === "all" ? "is-active" : ""}" data-filter="all">All</button>
         <button class="filter-btn ${statusFilter === "active" ? "is-active" : ""}" data-filter="active">Active</button>
         <button class="filter-btn ${statusFilter === "completed" ? "is-active" : ""}" data-filter="completed">Completed</button>
         <button class="filter-btn ${statusFilter === "archived" ? "is-active" : ""}" data-filter="archived">Archived</button>
       </div>
-      <div class="filter-buttons">
+      <div class="filter-buttons" role="group" aria-label="Filter by due date">
         <button class="filter-btn ${dueFilter === "all" ? "is-active" : ""}" data-due-filter="all">All Dates</button>
         <button class="filter-btn ${dueFilter === "today" ? "is-active" : ""}" data-due-filter="today">Today</button>
         <button class="filter-btn ${dueFilter === "week" ? "is-active" : ""}" data-due-filter="week">This Week</button>
       </div>
-    </div>
+    </div>` : ""}
 
     <div id="challenge-list" class="challenge-list">
       ${(() => {
-        const filtered = getFilteredChallenges();
-        const regularChallengeCount = state.challenges.filter((challenge) => !challenge.isLockIn).length;
+        const filtered = showChallengeFilters
+          ? getFilteredChallenges()
+          : state.challenges.filter((challenge) => !challenge.isLockIn);
 
         if (regularChallengeCount === 0) {
           return `<p class="empty-state text-muted">No challenges yet. Add your first one above.</p>`;
@@ -6646,33 +8517,35 @@ const views = {
         return filtered.map(renderChallengeCard).join("");
       })()}
     </div>
-  `,
+  `;
+  },
   calendar: () => `
     <section class="view-heading calendar-view-heading">
       <div>
         <p class="dashboard-section__eyebrow">YOUR HABIT HISTORY</p>
         <h2>Calendar</h2>
-        <p class="text-muted">Review your daily habit completion and consistency over time.</p>
       </div>
       <div class="calendar-mode-switch" role="group" aria-label="Calendar view">
-        ${[["month", "Month"], ["week", "Week"], ["day", "Day"]].map(([mode, label]) => `
+        ${[["year", "Year"], ["month", "Month"], ["week", "Week"], ["day", "Day"]].map(([mode, label]) => `
           <button type="button" data-calendar-mode="${mode}" class="${calendarViewMode === mode ? "is-active" : ""}" aria-pressed="${calendarViewMode === mode}">${label}</button>
         `).join("")}
       </div>
     </section>
 
-    ${calendarViewMode === "month"
+    ${calendarViewMode === "year"
+      ? renderCalendarYear()
+      : calendarViewMode === "month"
       ? `${renderCalendarMonthInsights()}<section class="card calendar-month-view" aria-label="Monthly habit calendar">${renderCalendarGrid()}</section>`
       : calendarViewMode === "week"
       ? renderWeeklyView()
       : ""}
-    ${renderCalendarDayDetails(calendarSelectedDate)}
+    ${calendarViewMode === "day" ? renderCalendarDayDetails(calendarSelectedDate) : ""}
   `,
   habits: () => renderHabitTracker(),
   badges: () => {
-    const easyBadges = BADGES.filter((b) => b.tier === "easy");
-    const mediumBadges = BADGES.filter((b) => b.tier === "medium");
-    const hardBadges = BADGES.filter((b) => b.tier === "hard");
+    const easyBadges = sortBadgesByDifficulty(BADGES.filter((b) => b.tier === "easy"));
+    const mediumBadges = sortBadgesByDifficulty(BADGES.filter((b) => b.tier === "medium"));
+    const hardBadges = sortBadgesByDifficulty(BADGES.filter((b) => b.tier === "hard"));
     const unlockedCount = state.unlockedBadgeIds.length;
 
     const renderBadgeGrid = (badgeList) => `
@@ -6682,7 +8555,7 @@ const views = {
             const isUnlocked = state.unlockedBadgeIds.includes(badge.id);
             return `
               <div class="card badge-card ${isUnlocked ? "is-unlocked" : "is-locked"}">
-                <div class="badge-card__icon">${badge.icon}</div>
+                <div class="badge-card__icon">${renderBadgeIcon(badge)}</div>
                 <div class="badge-card__name">${badge.name}</div>
                 <div class="badge-card__desc text-muted">${badge.description}</div>
               </div>
@@ -6694,7 +8567,6 @@ const views = {
 
     return `
       <h2>Badges</h2>
-      <p class="text-muted">Earn badges across habits, challenges, Lock In, streaks, XP, and the rest of Questify.</p>
       <p class="badge-progress-summary">${unlockedCount} / ${BADGES.length} unlocked</p>
 
       <h3 class="dashboard-section-title" style="margin-top: var(--space-lg);">
@@ -6713,94 +8585,90 @@ const views = {
       ${renderBadgeGrid(hardBadges)}
     `;
   },
-  profile: () => `
-    <div class="profile-header">
-      <h2>Profile</h2>
-    </div>
-
-    <div class="card">
-      ${
-        isEditingName
-          ? `
-        <form id="edit-name-form" class="edit-name-form" novalidate>
-          <label for="edit-name-input" class="sr-only">Your name</label>
-          <input
-            type="text"
-            id="edit-name-input"
-            value="${escapeHTML(state.user.name)}"
-            autocomplete="off"
-            aria-required="true"
-          />
-          <button type="submit" class="btn">Save</button>
-        </form>
-        <p class="error-text" id="edit-name-error"></p>
-      `
-          : `
-        <div class="profile-header">
-          <h3>${escapeHTML(state.user.name)}</h3>
-          <button class="btn-secondary" id="edit-name-btn">Edit Name</button>
-        </div>
-      `
-      }
-
-      <div class="profile-stats">
-        <div class="stat-card">
-          <div class="stat-value">${state.user.level}</div>
-          <div class="stat-label text-muted">Level</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-value">${state.user.streak}</div>
-          <div class="stat-label text-muted">Day Streak</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-value">${state.challenges.length}</div>
-          <div class="stat-label text-muted">Challenges</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-value">${getCompletedChallenges().length}</div>
-          <div class="stat-label text-muted">Completed</div>
-        </div>
+  profile: () => {
+    const weeklyActivity = getLast7DaysActivitySummary();
+    const bestDayName = weeklyActivity.bestDay
+      ? new Intl.DateTimeFormat(undefined, { weekday: "long" }).format(
+          new Date(`${weeklyActivity.bestDay.date}T00:00:00`)
+        )
+      : "";
+    return `
+      <div class="profile-header">
+        <h2>Profile</h2>
       </div>
 
-      ${renderXpBar()}
-    </div>
+      <div class="card profile-card">
+        ${
+          isEditingName
+            ? `
+          <form id="edit-name-form" class="edit-name-form" novalidate>
+            <label for="edit-name-input" class="sr-only">Your name</label>
+            <input
+              type="text"
+              id="edit-name-input"
+              value="${escapeHTML(state.user.name)}"
+              autocomplete="off"
+              aria-required="true"
+            />
+            <button type="submit" class="btn">Save</button>
+          </form>
+          <p class="error-text" id="edit-name-error"></p>
+        `
+            : `
+          <div class="profile-header">
+            <h3>${escapeHTML(state.user.name)}</h3>
+            <button class="btn-secondary" id="edit-name-btn">Edit Name</button>
+          </div>
+        `
+        }
 
-    <section class="profile-progress-section" aria-labelledby="profile-progress-title">
-      <div class="view-heading">
-        <div>
-          <p class="dashboard-section__eyebrow">YOUR MOMENTUM</p>
-          <h3 id="profile-progress-title">Progress &amp; statistics</h3>
-          <p class="text-muted">Your challenge, habit, and XP milestones in one place.</p>
+        <div class="profile-stats">
+          <div class="stat-card">
+            <div class="stat-value">${state.user.level}</div>
+            <div class="stat-label text-muted">Level</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-value">${state.user.streak}</div>
+            <div class="stat-label text-muted">Day streak</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-value">${getTotalWins()}</div>
+            <div class="stat-label text-muted">Total wins</div>
+            <small class="profile-stat-detail">Habits + challenges</small>
+          </div>
+          <div class="stat-card">
+            <div class="stat-value">${state.unlockedBadgeIds.length} / ${BADGES.length}</div>
+            <div class="stat-label text-muted">Badges earned</div>
+          </div>
         </div>
+
+        ${renderXpBar()}
       </div>
-      <div class="stats-summary">
-        <div class="card stat-card">
-          <div class="stat-value">${state.user.xp}</div>
-          <div class="stat-label text-muted">Total XP</div>
+
+      <section class="profile-progress-section" aria-labelledby="profile-progress-title">
+        <div class="profile-weekly-activity card">
+          <div class="profile-weekly-activity__heading">
+            <div>
+              <p class="dashboard-section__eyebrow">YOUR MOMENTUM</p>
+              <h3 id="profile-progress-title">Your week, so far</h3>
+              <p>Habit check-ins and completed challenges, together.</p>
+            </div>
+            <div class="profile-weekly-activity__total" aria-label="${weeklyActivity.totalWins} wins in the last seven days">
+              <strong>${weeklyActivity.totalWins}</strong>
+              <span>${weeklyActivity.totalWins === 1 ? "win" : "wins"}</span>
+            </div>
+          </div>
+          <div class="profile-weekly-activity__context" aria-label="Weekly activity summary">
+            <span><strong>${weeklyActivity.habitWins}</strong> habit check-ins</span>
+            <span><strong>${weeklyActivity.challengeWins}</strong> challenge wins</span>
+            <span><strong>${weeklyActivity.activeDays}/7</strong> active days</span>
+            ${bestDayName ? `<span>Best day: <strong>${escapeHTML(bestDayName)}</strong></span>` : ""}
+          </div>
+          ${renderProfileWeeklyActivity(weeklyActivity)}
         </div>
-        <div class="card stat-card">
-          <div class="stat-value">${getTotalHabitCompletions()}</div>
-          <div class="stat-label text-muted">Habit check-ins</div>
-        </div>
-        <div class="card stat-card">
-          <div class="stat-value">${
-            state.challenges.length === 0
-              ? "0%"
-              : Math.round((getCompletedChallenges().length / state.challenges.length) * 100) + "%"
-          }</div>
-          <div class="stat-label text-muted">Challenge completion</div>
-        </div>
-        <div class="card stat-card">
-          <div class="stat-value">${state.unlockedBadgeIds.length} / ${BADGES.length}</div>
-          <div class="stat-label text-muted">Badges</div>
-        </div>
-      </div>
-      <div class="card chart-card">
-        <h3>Last 7 days activity</h3>
-        <canvas id="activity-chart"></canvas>
-      </div>
-    </section>
-  `,
+      </section>
+    `;
+  },
   settings: () => `
     <h2>Settings</h2>
     <p class="settings-intro">Make Questify feel right for you. Your choices are saved on this device.</p>
@@ -6852,6 +8720,67 @@ const views = {
       </div>
     </section>
 
+    <section class="settings-section card" aria-labelledby="appearance-preferences-title">
+      <div class="settings-card-heading">
+        <h3 id="appearance-preferences-title">Appearance</h3>
+        <p class="text-muted">Choose the typeface and text size that feel comfortable.</p>
+      </div>
+      <div class="settings-row">
+        <div>
+          <label for="font-family-choice">Font family</label>
+          <div class="text-muted">Choose a typeface for Questify.</div>
+        </div>
+        <select id="font-family-choice" class="date-input settings-preference-select">
+          <option value="theme" ${state.preferences.fontFamily === "theme" ? "selected" : ""}>Theme default</option>
+          <option value="system" ${state.preferences.fontFamily === "system" ? "selected" : ""}>System</option>
+          <option value="rounded" ${state.preferences.fontFamily === "rounded" ? "selected" : ""}>Rounded</option>
+          <option value="serif" ${state.preferences.fontFamily === "serif" ? "selected" : ""}>Serif</option>
+        </select>
+      </div>
+      <div class="settings-row">
+        <div>
+          <label for="text-size-choice">Text size</label>
+          <div class="text-muted">Adjust text size across the app.</div>
+        </div>
+        <select id="text-size-choice" class="date-input settings-preference-select">
+          <option value="small" ${state.preferences.textSize === "small" ? "selected" : ""}>Small</option>
+          <option value="standard" ${state.preferences.textSize === "standard" ? "selected" : ""}>Standard</option>
+          <option value="large" ${state.preferences.textSize === "large" ? "selected" : ""}>Large</option>
+        </select>
+      </div>
+    </section>
+
+    <section class="settings-section card" aria-labelledby="calendar-checkin-preferences-title">
+      <div class="settings-card-heading">
+        <h3 id="calendar-checkin-preferences-title">Calendar &amp; check-ins</h3>
+        <p class="text-muted">Set your week layout and past check-in access.</p>
+      </div>
+      <div class="settings-row">
+        <div>
+          <label for="week-start-choice">Week starts on</label>
+          <div class="text-muted">Used in calendars and weekly summaries.</div>
+        </div>
+        <select id="week-start-choice" class="date-input settings-preference-select">
+          <option value="sunday" ${state.preferences.weekStart === "sunday" ? "selected" : ""}>Sunday</option>
+          <option value="monday" ${state.preferences.weekStart === "monday" ? "selected" : ""}>Monday</option>
+        </select>
+      </div>
+      <div class="settings-row">
+        <div>
+          <strong>Edit past habits</strong>
+          <div class="text-muted">Allow check-ins to be changed on earlier dates.</div>
+        </div>
+        <div
+          id="allow-past-habit-edits-switch"
+          class="theme-switch ${state.preferences.allowPastHabitEdits ? "is-on" : ""}"
+          role="switch"
+          aria-checked="${state.preferences.allowPastHabitEdits}"
+          aria-label="Edit past habits"
+          tabindex="0"
+        ><div class="theme-switch__knob"></div></div>
+      </div>
+    </section>
+
     <section class="settings-section card settings-theme-card" aria-labelledby="theme-picker-title">
       <div class="settings-card-heading">
         <h3 id="theme-picker-title">Choose your look</h3>
@@ -6879,11 +8808,14 @@ const views = {
       </div>
     </section>
 
-    <div class="settings-section card">
+    <section class="settings-section card settings-goal-card" aria-labelledby="daily-goal-settings-title">
+      <div class="settings-card-heading">
+        <h3 id="daily-goal-settings-title">Daily goal</h3>
+        <p class="text-muted">Choose how many check-ins count toward your goal.</p>
+      </div>
       <div class="settings-row">
         <div>
-          <div>Daily Goal</div>
-          <div class="text-muted">How many challenge and habit check-ins you want each day</div>
+          <label for="daily-goal-input">Check-ins per day</label>
         </div>
         <input
           type="number"
@@ -6894,7 +8826,7 @@ const views = {
           value="${state.user.dailyGoal}"
         />
       </div>
-    </div>
+    </section>
 
     <section class="settings-section card" aria-labelledby="settings-feedback-title">
       <div class="settings-card-heading">
@@ -6935,9 +8867,11 @@ const views = {
       </div>
       <div class="settings-row">
         <div>
-          <div>Daily Reminders</div>
+          <div>Daily reminders, including outside the app</div>
           <div class="text-muted">${getReminderPermissionMessage()}</div>
-          <div class="text-muted">At most one browser notification per day for overdue or due-today challenges.</div>
+          <div class="text-muted">${state.preferences.remindersBackgroundEnabled
+            ? "Outside-app delivery is enabled where the browser supports it. The browser controls when background reminders arrive."
+            : "When enabled, reminders appear while Questify is open. Install Questify for best-effort delivery while it is closed on supported browsers."}</div>
         </div>
         <div
           id="reminders-switch"
@@ -6952,8 +8886,8 @@ const views = {
       </div>
       <div class="settings-row">
         <div>
-          <div>Quiet focus</div>
-          <div class="text-muted">Mute Questify alerts and reminders during Lock In. This web app cannot silence other apps or system alerts.</div>
+          <div>Mute Questify notifications</div>
+          <div class="text-muted">Pauses in-app alerts and Questify reminders during Lock In. Other apps and system alerts are unchanged.</div>
         </div>
         <div
           id="block-notifications-switch"
@@ -6966,32 +8900,6 @@ const views = {
           <div class="theme-switch__knob"></div>
         </div>
       </div>
-      <p class="system-notifications-note">
-        To pause notifications from every app, turn on your device's Do Not Disturb or Focus mode separately. Browsers do not provide web apps permission to control system-wide notifications.
-      </p>
-      </section>
-
-      <section class="settings-section card" aria-labelledby="floating-window-settings-title">
-        <div class="settings-card-heading">
-          <h3 id="floating-window-settings-title">Floating windows</h3>
-          <p class="text-muted">Pin timers and notes directly into one compact Picture-in-Picture window. Each item can be pinned or unpinned independently; browser support controls always-on-top behavior.</p>
-        </div>
-        <div class="settings-row">
-          <div>
-            <div>Translucent appearance</div>
-            <div class="text-muted">Use a softly transparent surface for floating timers and sticky notes.</div>
-          </div>
-          <div
-            id="floating-transparency-switch"
-            class="theme-switch ${state.preferences.floatingWindowsTransparent ? "is-on" : ""}"
-            role="switch"
-            aria-checked="${state.preferences.floatingWindowsTransparent}"
-            aria-label="Toggle transparency for floating windows"
-            tabindex="0"
-          >
-            <div class="theme-switch__knob"></div>
-          </div>
-        </div>
       </section>
 
       <section class="settings-section card settings-privacy-card" aria-labelledby="settings-privacy-title">
@@ -7074,6 +8982,42 @@ function attachChallengeListDelegation(listElId) {
   // All challenge action buttons have data-action attributes
   if (!document.__challengeDelegationAttached) {
     document.__challengeDelegationAttached = true;
+    document.addEventListener("click", (event) => {
+      const summary = event.target.closest(".challenge-card__more > summary");
+      if (summary) {
+        const details = summary.parentElement;
+        requestAnimationFrame(() => {
+          if (!details.isConnected || !details.open) {
+            details.classList.remove("opens-upward");
+            return;
+          }
+          const menu = details.querySelector(".challenge-card__more-menu");
+          const summaryRect = summary.getBoundingClientRect();
+          const menuHeight = menu.getBoundingClientRect().height;
+          const bottomNav = document.body.classList.contains("nav-layout-bottom")
+            ? document.querySelector(".app-nav")?.getBoundingClientRect()
+            : null;
+          const header = document.querySelector(".app-header")?.getBoundingClientRect();
+          const visibleBottom = bottomNav?.height > 0
+            ? Math.min(window.innerHeight, bottomNav.top)
+            : window.innerHeight;
+          const visibleTop = header?.bottom > 0 && header.bottom < summaryRect.top
+            ? header.bottom
+            : 0;
+          const spaceBelow = visibleBottom - summaryRect.bottom;
+          const spaceAbove = summaryRect.top - visibleTop;
+          details.classList.toggle("opens-upward", spaceBelow < menuHeight + 12 && spaceAbove > spaceBelow);
+        });
+        return;
+      }
+
+      if (event.target.closest(".challenge-card__more-menu")) return;
+      document.querySelectorAll(".challenge-card__more[open]").forEach((details) => {
+        details.open = false;
+        details.classList.remove("opens-upward");
+      });
+    });
+
     document.addEventListener("click", (e) => {
       const btn = e.target.closest("button[data-action]");
       if (!btn) return;
@@ -7084,6 +9028,20 @@ function attachChallengeListDelegation(listElId) {
 
       const action = btn.dataset.action;
 
+      if (action === "edit") {
+        editingChallengeId = id;
+        confirmingChallengeDeleteSeriesId = null;
+        renderView();
+        document.querySelector("[data-challenge-edit-form] input[name='title']")?.focus();
+        return;
+      }
+
+      if (action === "cancel-edit") {
+        editingChallengeId = null;
+        renderView();
+        return;
+      }
+
       if (action === "complete") {
         completeChallenge(id);
         renderView();
@@ -7091,6 +9049,22 @@ function attachChallengeListDelegation(listElId) {
 
       if (action === "delete") {
         deleteChallenge(id);
+        renderView();
+      }
+
+      if (action === "delete-series") {
+        confirmingChallengeDeleteSeriesId = id;
+        renderView();
+      }
+
+      if (action === "delete-series-confirm") {
+        deleteChallengeSeries(id);
+        confirmingChallengeDeleteSeriesId = null;
+        renderView();
+      }
+
+      if (action === "delete-series-cancel") {
+        confirmingChallengeDeleteSeriesId = null;
         renderView();
       }
 
@@ -7103,6 +9077,29 @@ function attachChallengeListDelegation(listElId) {
         unarchiveChallenge(id);
         renderView();
       }
+    });
+    document.addEventListener("submit", (event) => {
+      const form = event.target.closest("[data-challenge-edit-form]");
+      if (!form) return;
+      event.preventDefault();
+      const formData = new FormData(form);
+      const result = updateChallenge(form.dataset.challengeEditForm, {
+        title: formData.get("title"),
+        difficulty: formData.get("difficulty"),
+        category: formData.get("category"),
+        recurrence: formData.get("recurrence"),
+        scheduledDate: formData.get("scheduledDate"),
+      }, formData.get("scope") || "single");
+      const error = form.querySelector(".challenge-edit-form__error");
+      if (!result.ok) {
+        if (error) error.textContent = result.error;
+        return;
+      }
+      editingChallengeId = null;
+      renderView();
+      showToast(result.updatedCount > 1
+        ? `Challenge updated for this and ${result.updatedCount - 1} future occurrences.`
+        : "Challenge updated.");
     });
   }
 }
@@ -7121,11 +9118,11 @@ function attachDashboardHandlers() {
     firstChallengeBtn.addEventListener("click", () => {
       const added = addChallenge("Read for 5 minutes", "easy", getTodayDateString(), "learning");
       if (!added) {
-        showToast("⚠️ Could not add your first challenge. Please try again.");
+        showToast("Could not add your first challenge. Please try again.");
         return;
       }
       triggerActionFeedback();
-      showToast("📖 Your first step is ready. Go make it a win!");
+      showToast("Your first step is ready. Go make it a win.");
       renderView();
     });
   }
@@ -7150,11 +9147,15 @@ function attachDashboardHandlers() {
       });
 
       if (!result.isValid) {
-        showToast(`⚠️ ${escapeHTML(result.errorMessage)}`);
+        showToast(escapeHTML(result.errorMessage));
         return;
       }
 
-      addChallenge(result.value);
+      const recurrence = document.getElementById("quick-add-recurrence")?.value || "none";
+      if (!addChallenge(result.value, "easy", getTodayDateString(), "general", recurrence)) {
+        showToast("Could not add that challenge. Check the name and try again.", "error");
+        return;
+      }
       renderView();
     });
   }
@@ -7207,6 +9208,12 @@ function attachHabitHandlers() {
         return;
       }
 
+      if (event.target.matches(".habit-delete-overlay")) {
+        confirmingHabitDeleteId = null;
+        renderView();
+        return;
+      }
+
       if (event.target.closest("[data-habit-delete-confirm]")) {
         const deleted = deleteHabit(confirmingHabitDeleteId);
         confirmingHabitDeleteId = null;
@@ -7223,12 +9230,243 @@ function attachHabitHandlers() {
         return;
       }
 
+      const periodOffsetButton = event.target.closest("[data-habit-period-offset]");
+      if (periodOffsetButton) {
+        habitAnalyticsDate = shiftDateByPeriod(
+          habitAnalyticsDate,
+          habitAnalyticsPeriod,
+          Number(periodOffsetButton.dataset.habitPeriodOffset)
+        );
+        habitWeekViewDate = new Date(habitAnalyticsDate);
+        renderView();
+        return;
+      }
+
+      if (event.target.closest("[data-habit-period-today]")) {
+        habitAnalyticsDate = new Date(`${getTodayDateString()}T00:00:00`);
+        habitWeekViewDate = new Date(habitAnalyticsDate);
+        renderView();
+        return;
+      }
+
+      const monthButton = event.target.closest("[data-habit-month]");
+      if (monthButton) {
+        habitAnalyticsDate = new Date(`${monthButton.dataset.habitMonth}-01T00:00:00`);
+        habitWeekViewDate = new Date(habitAnalyticsDate);
+        habitAnalyticsPeriod = "month";
+        renderView();
+        return;
+      }
+
+      const weekButton = event.target.closest("[data-habit-week-start]");
+      if (weekButton) {
+        habitAnalyticsDate = new Date(`${weekButton.dataset.habitWeekStart}T00:00:00`);
+        habitWeekViewDate = new Date(habitAnalyticsDate);
+        habitAnalyticsPeriod = "week";
+        renderView();
+        return;
+      }
+
+      const dateButton = event.target.closest("[data-habit-date]");
+      if (dateButton) {
+        habitAnalyticsDate = new Date(`${dateButton.dataset.habitDate}T00:00:00`);
+        habitWeekViewDate = new Date(habitAnalyticsDate);
+        habitAnalyticsPeriod = "day";
+        renderView();
+        return;
+      }
+
+      const moveButton = event.target.closest("[data-habit-move]");
+      if (moveButton) {
+        const active = getActiveHabits();
+        const index = active.findIndex((habit) => habit.id === moveButton.dataset.habitId);
+        const destination = active[index + (moveButton.dataset.habitMove === "up" ? -1 : 1)];
+        if (destination && reorderHabits(moveButton.dataset.habitId, destination.id)) renderView();
+        return;
+      }
+
       const navigateButton = event.target.closest("[data-navigate]");
       if (navigateButton) {
         navigateTo(navigateButton.dataset.navigate);
       }
     });
+    let habitPointerDrag = null;
+    const clearHabitPointerDrag = () => {
+      document.body.classList.remove("is-reordering-habits");
+      document.querySelectorAll(".habit-manager-table__row.is-dragging, .habit-manager-table__row.is-drop-before, .habit-manager-table__row.is-drop-after")
+        .forEach((row) => row.classList.remove("is-dragging", "is-drop-before", "is-drop-after"));
+      habitPointerDrag = null;
+    };
+    document.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0) return;
+      const handle = event.target instanceof Element
+        ? event.target.closest("[data-habit-drag-handle]")
+        : null;
+      if (!handle) return;
+      habitPointerDrag = {
+        pointerId: event.pointerId,
+        sourceId: handle.dataset.habitDragHandle,
+        sourceRow: handle.closest(".habit-manager-table__row"),
+        startX: event.clientX,
+        startY: event.clientY,
+        targetId: null,
+        position: "before",
+        active: false,
+      };
+      handle.setPointerCapture(event.pointerId);
+      event.preventDefault();
+    });
+    document.addEventListener("pointermove", (event) => {
+      const drag = habitPointerDrag;
+      if (!drag || event.pointerId !== drag.pointerId) return;
+      if (!drag.active && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 7) return;
+      event.preventDefault();
+      if (!drag.active) {
+        drag.active = true;
+        drag.sourceRow?.classList.add("is-dragging");
+        document.body.classList.add("is-reordering-habits");
+      }
+
+      const target = document.elementFromPoint(event.clientX, event.clientY)
+        ?.closest(".habit-manager-table__row:not(.is-archived)");
+      document.querySelectorAll(".habit-manager-table__row.is-drop-before, .habit-manager-table__row.is-drop-after")
+        .forEach((row) => row.classList.remove("is-drop-before", "is-drop-after"));
+      if (!target || target === drag.sourceRow) {
+        drag.targetId = null;
+        return;
+      }
+      drag.position = event.clientY < target.getBoundingClientRect().top + target.getBoundingClientRect().height / 2
+        ? "before"
+        : "after";
+      drag.targetId = target.dataset.habitCard;
+      target.dataset.dropPosition = drag.position;
+      target.classList.add(drag.position === "before" ? "is-drop-before" : "is-drop-after");
+    });
+    document.addEventListener("pointerup", (event) => {
+      const drag = habitPointerDrag;
+      if (!drag || event.pointerId !== drag.pointerId) return;
+      const shouldReorder = drag.active && drag.targetId &&
+        reorderHabits(drag.sourceId, drag.targetId, drag.position);
+      clearHabitPointerDrag();
+      if (shouldReorder) renderView();
+    });
+    document.addEventListener("pointercancel", (event) => {
+      if (habitPointerDrag?.pointerId === event.pointerId) clearHabitPointerDrag();
+    });
+    document.addEventListener("lostpointercapture", (event) => {
+      if (habitPointerDrag?.pointerId === event.pointerId && habitPointerDrag.active) {
+        clearHabitPointerDrag();
+      }
+    });
   }
+
+  const templateDialog = document.getElementById("habit-template-dialog");
+  document.getElementById("habit-template-open-btn")?.addEventListener("click", () => {
+    if (!templateDialog || templateDialog.open) return;
+    const isMobile = window.matchMedia("(max-width: 760px)").matches;
+    templateDialog.classList.toggle("is-mobile-selecting", isMobile);
+    templateDialog.classList.remove("is-mobile-preview");
+    templateDialog.showModal();
+  });
+  templateDialog?.addEventListener("click", (event) => {
+    if (event.target === templateDialog || event.target.closest("[data-close-habit-templates]")) {
+      templateDialog.close();
+      return;
+    }
+
+    if (event.target.closest("[data-template-back]")) {
+      templateDialog.classList.remove("is-mobile-preview");
+      templateDialog.querySelector(".habit-template-dialog__body").scrollTop = 0;
+      return;
+    }
+
+    if (event.target.closest("[data-template-cancel]")) {
+      const conflictSlot = event.target.closest("[data-template-card]")
+        ?.querySelector("[data-template-conflict-slot]");
+      if (conflictSlot) {
+        conflictSlot.replaceChildren();
+        conflictSlot.hidden = true;
+        return;
+      }
+      const selectedId = templateDialog.querySelector("[data-template-choice].is-selected")?.dataset.templateChoice;
+      const selectedTemplate = HABIT_TEMPLATES.find((item) => item.id === selectedId);
+      if (selectedTemplate) {
+        document.getElementById("habit-template-preview").innerHTML =
+          renderHabitTemplatePreview(selectedTemplate);
+      }
+      return;
+    }
+
+    const choice = event.target.closest("[data-template-choice]");
+    if (choice) {
+      const selectedTemplate = HABIT_TEMPLATES.find((template) => template.id === choice.dataset.templateChoice);
+      if (!selectedTemplate) return;
+      templateDialog.querySelectorAll("[data-template-choice]").forEach((button) => {
+        const isSelected = button === choice;
+        button.classList.toggle("is-selected", isSelected);
+        button.setAttribute("aria-pressed", String(isSelected));
+      });
+      document.getElementById("habit-template-preview").innerHTML = renderHabitTemplatePreview(selectedTemplate);
+      if (templateDialog.classList.contains("is-mobile-selecting")) {
+        templateDialog.classList.add("is-mobile-preview");
+        templateDialog.querySelector(".habit-template-dialog__body").scrollTop = 0;
+        templateDialog.querySelector("[data-template-back]")?.focus();
+      }
+      return;
+    }
+
+    const addButton = event.target.closest("[data-add-habit-template]");
+    const mergeButton = event.target.closest("[data-template-merge]");
+    const replaceButton = event.target.closest("[data-template-replace]");
+    if (!addButton && !mergeButton && !replaceButton) return;
+
+    const conflictPanel = event.target.closest("[data-template-conflict]");
+    const selectedId = addButton?.dataset.addHabitTemplate ||
+      conflictPanel?.dataset.templateConflict ||
+      templateDialog.querySelector("[data-template-choice].is-selected")?.dataset.templateChoice;
+    const template = HABIT_TEMPLATES.find((item) => item.id === selectedId);
+    const preview = document.getElementById("habit-template-preview");
+    const error = conflictPanel?.querySelector("[data-template-error]") ||
+      addButton?.closest("[data-template-card]")?.querySelector("[data-template-error]") ||
+      templateDialog.querySelector("[data-template-error]");
+    if (!template || !preview) return;
+
+    if (addButton) {
+      const currentTemplates = HABIT_TEMPLATES.filter((item) =>
+        item.id !== template.id && getActiveHabitTemplateIds().includes(item.id)
+      );
+      if (currentTemplates.length) {
+        const mobileSlot = addButton.closest("[data-template-card]")
+          ?.querySelector("[data-template-conflict-slot]");
+        if (mobileSlot) {
+          mobileSlot.innerHTML = renderHabitTemplateConflict(template, currentTemplates);
+          mobileSlot.hidden = false;
+          mobileSlot.scrollIntoView({ block: "nearest", behavior: "smooth" });
+          mobileSlot.querySelector("[data-template-merge]")?.focus();
+        } else {
+          preview.innerHTML = renderHabitTemplateConflict(template, currentTemplates);
+          templateDialog.classList.add("is-mobile-preview");
+          templateDialog.querySelector("[data-template-merge]")?.focus();
+        }
+        return;
+      }
+    }
+
+    const result = applyHabitTemplate(template, replaceButton ? "replace" : "merge");
+    if (!result.readyCount || (result.failures.length && result.readyCount < template.habits.length)) {
+      if (error) {
+        error.textContent = result.failures[0] || "Questify couldn't add this routine. Please try again.";
+      }
+      return;
+    }
+
+    templateDialog.close();
+    renderView();
+    showToast(result.replaced
+      ? `${template.label} is on. Your previous routine is archived with its progress safe.`
+      : `${template.label} is on — ${result.readyCount} habits ready.`,
+    result.failures.length ? "error" : "success");
+  });
 
   const form = document.getElementById("add-habit-form");
   if (form) {
@@ -7278,7 +9516,9 @@ function attachHabitHandlers() {
   const previousWeek = document.getElementById("habits-week-prev-btn");
   if (previousWeek) {
     previousWeek.addEventListener("click", () => {
-      weekViewDate.setDate(weekViewDate.getDate() - 7);
+      habitWeekViewDate.setDate(habitWeekViewDate.getDate() - 7);
+      habitAnalyticsDate = new Date(habitWeekViewDate);
+      habitAnalyticsPeriod = "week";
       renderView();
     });
   }
@@ -7286,7 +9526,9 @@ function attachHabitHandlers() {
   const nextWeek = document.getElementById("habits-week-next-btn");
   if (nextWeek) {
     nextWeek.addEventListener("click", () => {
-      weekViewDate.setDate(weekViewDate.getDate() + 7);
+      habitWeekViewDate.setDate(habitWeekViewDate.getDate() + 7);
+      habitAnalyticsDate = new Date(habitWeekViewDate);
+      habitAnalyticsPeriod = "week";
       renderView();
     });
   }
@@ -7350,11 +9592,37 @@ function attachCalendarHandlers() {
     });
   }
 
+  document.querySelectorAll("[data-calendar-year-offset]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const offset = Number(button.dataset.calendarYearOffset);
+      const selected = new Date(`${calendarSelectedDate}T00:00:00`);
+      const targetYear = calendarViewDate.getFullYear() + offset;
+      const target = new Date(targetYear, calendarViewDate.getMonth(), 1);
+      const day = Math.min(selected.getDate(), new Date(targetYear, target.getMonth() + 1, 0).getDate());
+      calendarViewDate = target;
+      calendarSelectedDate = `${targetYear}-${String(target.getMonth() + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+      weekViewDate = new Date(`${calendarSelectedDate}T00:00:00`);
+      renderView();
+    });
+  });
+
+  document.querySelectorAll("[data-calendar-month]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const monthDate = `${button.dataset.calendarMonth}-01`;
+      calendarSelectedDate = monthDate;
+      calendarViewDate = new Date(`${monthDate}T00:00:00`);
+      weekViewDate = new Date(`${monthDate}T00:00:00`);
+      calendarViewMode = "month";
+      renderView();
+    });
+  });
+
   document.querySelectorAll(".calendar-day[data-calendar-date]").forEach((dayButton) => {
     dayButton.addEventListener("click", () => {
       calendarSelectedDate = dayButton.dataset.calendarDate;
       calendarViewDate = new Date(`${calendarSelectedDate}T00:00:00`);
       weekViewDate = new Date(`${calendarSelectedDate}T00:00:00`);
+      calendarViewMode = "week";
       renderView();
     });
   });
@@ -7395,6 +9663,7 @@ function attachCalendarHandlers() {
       if (dayCard) {
         calendarSelectedDate = dayCard.dataset.date;
         calendarViewDate = new Date(`${calendarSelectedDate}T00:00:00`);
+        calendarViewMode = "day";
         renderView();
       }
     });
@@ -7406,6 +9675,7 @@ function attachCalendarHandlers() {
       event.preventDefault();
       calendarSelectedDate = dayCard.dataset.date;
       calendarViewDate = new Date(`${calendarSelectedDate}T00:00:00`);
+      calendarViewMode = "day";
       renderView();
     });
   }
@@ -7498,6 +9768,30 @@ function attachChallengesHandlers() {
   document.querySelectorAll("[data-timer-pin]").forEach((button) => {
     button.addEventListener("click", openLockInPictureInPicture);
   });
+  document.querySelectorAll("[data-timer-break-start]").forEach((button) => {
+    button.addEventListener("click", () => {
+      if (startLockInBreak(button.dataset.timerBreakStart)) renderView();
+    });
+  });
+  document.querySelectorAll("[data-timer-break-end]").forEach((button) => {
+    button.addEventListener("click", () => finishLockInBreak(button.dataset.timerBreakEnd));
+  });
+  document.querySelectorAll("[data-timer-complete-close]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const id = button.dataset.timerCompleteClose;
+      finishLockIn(id);
+      removePictureInPictureItem("timer", id);
+      if (isLockInTimerWindow) window.close();
+      else renderView();
+    });
+  });
+  document.querySelectorAll("[data-timer-new]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const id = button.dataset.timerNew;
+      finishLockIn(id);
+      startNewLockInFromPictureInPicture(id);
+    });
+  });
   document.querySelectorAll("[data-timer-window-close], [data-session-note-window-close]").forEach((button) => {
     button.addEventListener("click", () => window.close());
   });
@@ -7519,24 +9813,185 @@ function attachChallengesHandlers() {
 
   const lockinStartForm = document.getElementById("lockin-start-form");
   if (lockinStartForm) {
+    const lockinDurationSelect = document.getElementById("lockin-duration-select");
+    const lockinCustomInput = document.getElementById("lockin-custom-minutes-input");
+    const lockinDurationOptions = document.querySelector(".lockin-duration-options");
+    const breakRows = document.getElementById("lockin-break-schedule-rows");
+    const breakAddButton = document.getElementById("lockin-break-add");
+    const breakSummary = document.getElementById("lockin-break-summary");
+    const breakError = document.getElementById("lockin-break-error");
+    const errorEl = document.getElementById("lockin-error");
+    let breakSchedule = getDefaultLockInBreakSchedule(
+      Math.min(240, Math.max(1, parseInt(state.preferences.lastLockInDuration, 10) || 60))
+    );
+    let breakScheduleCustomized = false;
+
+    const getSelectedDuration = () => lockinDurationSelect.value === "custom"
+      ? Number(lockinCustomInput.value)
+      : Number(lockinDurationSelect.value);
+    const readBreakSchedule = () => Array.from(
+      breakRows.querySelectorAll(".lockin-break-row"),
+      (row) => ({
+        atMinutes: Number(row.querySelector("[data-break-at]").value),
+        durationMinutes: Number(row.querySelector("[data-break-duration]").value),
+      })
+    );
+    const getBreakValidationError = () => {
+      const targetMinutes = getSelectedDuration();
+      const seenTimes = new Set();
+      for (const [index, row] of Array.from(breakRows.querySelectorAll(".lockin-break-row")).entries()) {
+        const atInput = row.querySelector("[data-break-at]");
+        const durationInput = row.querySelector("[data-break-duration]");
+        const atMinutes = Number(atInput.value);
+        const durationMinutes = Number(durationInput.value);
+        const invalidTime = !Number.isInteger(atMinutes) || atMinutes < 1 || atMinutes >= targetMinutes || seenTimes.has(atMinutes);
+        const invalidDuration = !Number.isInteger(durationMinutes) || durationMinutes < 1 || durationMinutes > 60;
+        atInput.setAttribute("aria-invalid", String(invalidTime));
+        durationInput.setAttribute("aria-invalid", String(invalidDuration));
+        if (invalidTime) return `Break ${index + 1}: choose a whole-minute start time before your session ends.`;
+        if (invalidDuration) return `Break ${index + 1}: choose a rest length between 1 and 60 whole minutes.`;
+        seenTimes.add(atMinutes);
+      }
+      if (breakRows.querySelectorAll(".lockin-break-row").length > getMaximumLockInBreaks(targetMinutes)) {
+        return targetMinutes >= 60
+          ? "Sessions of 60 minutes or more allow up to three breaks."
+          : "Sessions under 60 minutes allow one break.";
+      }
+      return "";
+    };
+    const renderBreakRows = () => {
+      const targetMinutes = getSelectedDuration();
+      breakRows.innerHTML = renderLockInBreakScheduleRows(breakSchedule, targetMinutes);
+      breakSummary.textContent = getLockInBreakScheduleSummary(breakSchedule);
+      breakAddButton.disabled = targetMinutes < 2;
+      breakAddButton.querySelector("span").nextSibling.textContent =
+        breakSchedule.length ? " Add another break" : " Add a break";
+      if (breakError) breakError.textContent = "";
+    };
+    const updateBreakSummaryFromInputs = () => {
+      const currentSchedule = readBreakSchedule();
+      const normalized = normalizeLockInBreakSchedule(currentSchedule, getSelectedDuration());
+      const validationError = getBreakValidationError();
+      if (normalized) breakSchedule = normalized;
+      breakSummary.textContent = normalized
+        ? getLockInBreakScheduleSummary(normalized)
+        : "Review break details";
+      if (breakError) breakError.textContent = validationError;
+      return Boolean(normalized);
+    };
+    const updateBreakScheduleForDuration = () => {
+      const targetMinutes = getSelectedDuration();
+      if (!Number.isInteger(targetMinutes) || targetMinutes < 1 || targetMinutes > 240) return;
+      if (!breakScheduleCustomized) {
+        breakSchedule = getDefaultLockInBreakSchedule(targetMinutes);
+      } else if (targetMinutes < 2) {
+        breakSchedule = [];
+      } else {
+        const previousBreakCount = breakSchedule.length;
+        breakSchedule = breakSchedule
+          .slice(0, getMaximumLockInBreaks(targetMinutes))
+          .map((item) => ({
+            ...item,
+            atMinutes: Math.min(item.atMinutes, targetMinutes - 1),
+          }));
+        if (breakSchedule.length < previousBreakCount) {
+          showToast(
+            targetMinutes >= 60
+              ? "This session allows up to three breaks. Extra breaks were removed."
+              : "Sessions under 60 minutes allow one break. Extra breaks were removed.",
+            "info"
+          );
+        }
+      }
+      renderBreakRows();
+    };
+
+    breakRows?.addEventListener("input", () => {
+      breakScheduleCustomized = true;
+      updateBreakSummaryFromInputs();
+    });
+    breakRows?.addEventListener("click", (event) => {
+      const removeButton = event.target.closest("[data-remove-lockin-break]");
+      if (!removeButton) return;
+      const index = Number(removeButton.dataset.removeLockinBreak);
+      const currentSchedule = readBreakSchedule();
+      const normalized = normalizeLockInBreakSchedule(currentSchedule, getSelectedDuration());
+      breakSchedule = normalized
+        ? currentSchedule.filter((_, itemIndex) => itemIndex !== index)
+        : breakSchedule.filter((_, itemIndex) => itemIndex !== index);
+      breakScheduleCustomized = true;
+      renderBreakRows();
+    });
+    breakAddButton?.addEventListener("click", () => {
+      const targetMinutes = getSelectedDuration();
+      const currentSchedule = normalizeLockInBreakSchedule(readBreakSchedule(), targetMinutes);
+      if (!currentSchedule) {
+        const message = getBreakValidationError() || "Complete each break time and length before adding another.";
+        if (breakError) breakError.textContent = message;
+        showToast(message, "error");
+        return;
+      }
+      if (currentSchedule.length >= getMaximumLockInBreaks(targetMinutes)) {
+        const message = targetMinutes >= 60
+          ? "This session already has three breaks. Adjust or remove one to make room."
+          : "Sessions under 60 minutes allow one break. Choose 60 minutes or more to add up to three.";
+        if (breakError) breakError.textContent = message;
+        showToast(message, "info");
+        return;
+      }
+      let nextAtMinute = null;
+      if (!currentSchedule.length) {
+        nextAtMinute = getDefaultLockInBreakSchedule(targetMinutes)[0]?.atMinutes ?? null;
+      } else {
+        nextAtMinute = [0.25, 0.5, 0.75]
+          .map((fraction) => Math.floor(targetMinutes * fraction))
+          .find((minute) =>
+            minute >= 1 &&
+            minute < targetMinutes &&
+            !currentSchedule.some((item) => item.atMinutes === minute)
+          );
+      }
+      if (!nextAtMinute) return;
+      breakSchedule = [...currentSchedule, { atMinutes: nextAtMinute, durationMinutes: 5 }]
+        .sort((a, b) => a.atMinutes - b.atMinutes);
+      breakScheduleCustomized = true;
+      renderBreakRows();
+    });
+
     lockinStartForm.addEventListener("submit", (e) => {
       e.preventDefault();
       const titleInput = document.getElementById("lockin-title-input");
       const difficultySelect = document.getElementById("lockin-difficulty-select");
-      const durationSelect = document.getElementById("lockin-duration-select");
-      const customInput = document.getElementById("lockin-custom-minutes-input");
       const quietFocusInput = document.getElementById("lockin-start-quiet-input");
-      const errorEl = document.getElementById("lockin-error");
 
-      const isCustom = durationSelect.value === "custom";
-      const minutesValue = isCustom ? customInput.value : durationSelect.value;
+      const isCustom = lockinDurationSelect.value === "custom";
+      const minutesValue = isCustom ? lockinCustomInput.value : lockinDurationSelect.value;
 
-      if (isCustom && (!customInput.value || parseInt(customInput.value, 10) < 1)) {
-        errorEl.textContent = "Enter a valid number of minutes.";
+      if (isCustom && (!Number.isInteger(Number(lockinCustomInput.value)) || Number(lockinCustomInput.value) < 1 || Number(lockinCustomInput.value) > 240)) {
+        errorEl.textContent = "Enter a whole number between 1 and 240 minutes.";
         return;
       }
 
-      const result = startLockIn(titleInput.value, minutesValue, difficultySelect.value, quietFocusInput.checked);
+      const normalizedBreakSchedule = normalizeLockInBreakSchedule(
+        readBreakSchedule(),
+        Number(minutesValue)
+      );
+      if (!normalizedBreakSchedule) {
+        const message = getBreakValidationError() ||
+          `This session allows up to ${getMaximumLockInBreaks(Number(minutesValue))} break${getMaximumLockInBreaks(Number(minutesValue)) === 1 ? "" : "s"}.`;
+        if (breakError) breakError.textContent = message;
+        showToast(message, "error");
+        breakRows.querySelector('[aria-invalid="true"]')?.focus();
+        return;
+      }
+
+      const result = startLockIn(
+        titleInput.value,
+        minutesValue,
+        difficultySelect.value,
+        quietFocusInput.checked,
+        normalizedBreakSchedule
+      );
       if (!result.ok) {
         errorEl.textContent = result.error;
         return;
@@ -7544,38 +9999,36 @@ function attachChallengesHandlers() {
       errorEl.textContent = "";
       renderView();
     });
-  }
+    if (lockinDurationSelect && lockinCustomInput && lockinDurationOptions) {
+      lockinDurationOptions.addEventListener("click", (event) => {
+        const option = event.target.closest(".lockin-duration-option");
+        if (!option) return;
 
-  const lockinDurationSelect = document.getElementById("lockin-duration-select");
-  const lockinCustomInput = document.getElementById("lockin-custom-minutes-input");
-  const lockinDurationOptions = document.querySelector(".lockin-duration-options");
-  if (lockinDurationSelect && lockinCustomInput && lockinDurationOptions) {
-    lockinDurationOptions.addEventListener("click", (event) => {
-      const option = event.target.closest(".lockin-duration-option");
-      if (!option) return;
+        lockinDurationSelect.value = option.dataset.duration;
+        if (option.dataset.duration !== "custom") {
+          state.preferences.lastLockInDuration = Number(option.dataset.duration);
+          saveState();
+          updateBreakScheduleForDuration();
+        }
+        lockinDurationOptions.querySelectorAll(".lockin-duration-option").forEach((button) => {
+          const isSelected = button === option;
+          button.classList.toggle("is-selected", isSelected);
+          button.setAttribute("aria-pressed", String(isSelected));
+        });
 
-      lockinDurationSelect.value = option.dataset.duration;
-      if (option.dataset.duration !== "custom") {
-        state.preferences.lastLockInDuration = Number(option.dataset.duration);
-        saveState();
-      }
-      lockinDurationOptions.querySelectorAll(".lockin-duration-option").forEach((button) => {
-        const isSelected = button === option;
-        button.classList.toggle("is-selected", isSelected);
-        button.setAttribute("aria-pressed", String(isSelected));
+        const isCustom = lockinDurationSelect.value === "custom";
+        lockinCustomInput.classList.toggle("is-hidden", !isCustom);
+        if (isCustom) lockinCustomInput.focus();
       });
-
-      const isCustom = lockinDurationSelect.value === "custom";
-      lockinCustomInput.classList.toggle("is-hidden", !isCustom);
-      if (isCustom) lockinCustomInput.focus();
-    });
-    lockinCustomInput.addEventListener("input", () => {
-      const minutes = Number(lockinCustomInput.value);
-      if (minutes >= 1 && minutes <= 240) {
-        state.preferences.lastLockInDuration = minutes;
-        saveState();
-      }
-    });
+      lockinCustomInput.addEventListener("input", () => {
+        const minutes = Number(lockinCustomInput.value);
+        if (Number.isInteger(minutes) && minutes >= 1 && minutes <= 240) {
+          state.preferences.lastLockInDuration = minutes;
+          saveState();
+          updateBreakScheduleForDuration();
+        }
+      });
+    }
   }
 
   const lockinFinishBtn = document.getElementById("lockin-finish-btn");
@@ -7601,10 +10054,10 @@ function attachChallengesHandlers() {
       if (!active) return;
       if (active.isPaused) {
         resumeLockIn(lockinPauseBtn.dataset.id);
-        showToast("▶️ Resumed");
+        showToast("Resumed");
       } else {
         pauseLockIn(lockinPauseBtn.dataset.id);
-        showToast("⏸️ Session paused");
+        showToast("Session paused");
       }
       triggerActionFeedback();
       renderView();
@@ -7615,7 +10068,7 @@ function attachChallengesHandlers() {
   if (lockinAddTimeBtn) {
     lockinAddTimeBtn.addEventListener("click", () => {
       addLockInTime(lockinAddTimeBtn.dataset.id, 10);
-      showToast("⏱️ +10 minutes added");
+      showToast("+10 minutes added");
       triggerActionFeedback();
       renderView();
       const timerEl = document.getElementById("lockin-timer");
@@ -7625,6 +10078,13 @@ function attachChallengesHandlers() {
       }
     });
   }
+
+  document.getElementById("lockin-break-btn")?.addEventListener("click", (event) => {
+    const active = getActiveLockIn();
+    if (!active || active.id !== event.currentTarget.dataset.id) return;
+    if (active.isOnBreak) finishLockInBreak(active.id);
+    else if (startLockInBreak(active.id)) renderView();
+  });
 
   startLockInTicker();
 
@@ -7967,7 +10427,7 @@ async function updateApp(button) {
     setAppUpdateStatus(message);
     button.disabled = false;
     button.textContent = "Try again";
-    showToast(`⚠️ ${escapeHTML(message)}`);
+    showToast(escapeHTML(message));
   }
 }
 
@@ -8041,7 +10501,7 @@ function initPullToRefresh() {
       window.location.reload();
     } catch (error) {
       console.error("Failed to refresh Questify:", error);
-      showToast(`⚠️ ${escapeHTML(error.message || "Questify couldn't refresh.")}`);
+      showToast(escapeHTML(error.message || "Questify couldn't refresh."));
       isRefreshing = false;
       resetIndicator();
     }
@@ -8210,26 +10670,64 @@ function attachSettingsHandlers() {
     });
   });
 
+  [
+    { id: "font-family-choice", key: "fontFamily", values: ["theme", "system", "rounded", "serif"] },
+    { id: "text-size-choice", key: "textSize", values: ["small", "standard", "large"] },
+    { id: "week-start-choice", key: "weekStart", values: ["sunday", "monday"] },
+  ].forEach(({ id, key, values }) => {
+    const control = document.getElementById(id);
+    control?.addEventListener("change", () => {
+      if (!values.includes(control.value)) {
+        console.error(`Cannot apply invalid ${key} preference: "${control.value}".`);
+        control.value = state.preferences[key];
+        return;
+      }
+      state.preferences[key] = control.value;
+      saveState();
+      applyTheme();
+      renderView();
+      document.getElementById(id)?.focus();
+    });
+  });
+
   document.getElementById("replay-tour-btn")?.addEventListener("click", startProductTour);
 
-  const installBtn = document.getElementById("install-app-btn");
-  if (installBtn) {
-    installBtn.addEventListener("click", async () => {
-      if (!deferredInstallPrompt) return;
+  document.getElementById("install-app-btn")?.addEventListener("click", () => {
+    isConfirmingAppInstall = true;
+    renderView();
+  });
 
-      deferredInstallPrompt.prompt();
-      const choice = await deferredInstallPrompt.userChoice;
+  document.getElementById("cancel-install-app-btn")?.addEventListener("click", () => {
+    isConfirmingAppInstall = false;
+    renderView();
+  });
 
-      // The prompt can only be used once - clear it either way
-      deferredInstallPrompt = null;
+  document.getElementById("confirm-install-app-btn")?.addEventListener("click", async () => {
+    isConfirmingAppInstall = false;
+    const installPrompt = deferredInstallPrompt;
+    if (!installPrompt) {
+      renderView();
+      showToast("One-tap installation is not supported in this browser.", "error");
+      return;
+    }
 
+    deferredInstallPrompt = null;
+    isAppInstallPending = true;
+    try {
+      await installPrompt.prompt();
+      const choice = await installPrompt.userChoice;
       if (choice.outcome === "accepted") {
-        showToast("Installing Questify...");
+        showToast("Installation started.", "success");
+      } else {
+        isAppInstallPending = false;
       }
-
-      renderView(); // refresh the section (button removed, or shows installed state)
-    });
-  }
+    } catch (error) {
+      isAppInstallPending = false;
+      console.error("Could not open the Questify installation prompt.", error);
+      showToast("Questify could not open the installation prompt.", "error");
+    }
+    renderView();
+  });
 
   const updateAppBtn = document.getElementById("update-app-btn");
   if (updateAppBtn) {
@@ -8286,8 +10784,9 @@ function attachSettingsHandlers() {
   if (remindersSwitch) {
     const toggleReminders = async () => {
       if (state.preferences.remindersEnabled) {
-        disableReminders();
+        const disabled = await disableReminders();
         renderView();
+        if (!disabled) return;
       } else {
         const granted = await enableReminders();
         renderView();
@@ -8323,6 +10822,24 @@ function attachSettingsHandlers() {
       if (event.key === "Enter" || event.key === " ") {
         event.preventDefault();
         toggleBlockNotifications();
+      }
+    });
+  }
+
+  const pastHabitEditsSwitch = document.getElementById("allow-past-habit-edits-switch");
+  if (pastHabitEditsSwitch) {
+    const togglePastHabitEdits = () => {
+      state.preferences.allowPastHabitEdits = !state.preferences.allowPastHabitEdits;
+      saveState();
+      const enabled = state.preferences.allowPastHabitEdits;
+      renderView();
+      showToast(enabled ? "Past habit check-ins enabled." : "Past habit check-ins disabled.", "info");
+    };
+    pastHabitEditsSwitch.addEventListener("click", togglePastHabitEdits);
+    pastHabitEditsSwitch.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        togglePastHabitEdits();
       }
     });
   }
@@ -8383,6 +10900,7 @@ function attachSettingsHandlers() {
   document.querySelectorAll("[data-loss-cancel]").forEach((button) => {
     button.addEventListener("click", () => {
       isConfirmingLogout = false;
+      confirmingChallengeDeleteSeriesId = null;
       renderView();
     });
   });
@@ -8425,7 +10943,7 @@ function attachLoginFormHandler() {
     initNotifBell();
     tourStep = 0;
     if (state.user.hasSeenTour) {
-      navigateTo("dashboard");
+      navigateTo(isCurrentPolicyAccepted() ? "dashboard" : "consent");
     } else {
       startProductTour();
     }
@@ -8435,33 +10953,26 @@ function attachLoginFormHandler() {
 function attachConsentHandler() {
   const form = document.getElementById("consent-form");
   if (!form) return;
-  const checkboxes = [...form.querySelectorAll('input[type="checkbox"]')];
+  const checkbox = form.querySelector('input[type="checkbox"]');
   const error = document.getElementById("consent-error");
 
-  checkboxes.forEach((checkbox) => {
-    checkbox.addEventListener("change", () => {
-      if (!error.textContent) return;
-      const missing = checkboxes.filter((item) => !item.checked);
-      checkboxes.forEach((item) => {
-        item.setAttribute("aria-invalid", String(!item.checked));
-        item.closest(".consent-check")?.classList.toggle("is-invalid", !item.checked);
-      });
-      error.textContent = missing.length
-        ? `Please confirm both the ${missing.map((item) => item.name === "privacy" ? "Privacy Policy" : "Terms of Service").join(" and ")} before continuing.`
-        : "";
-    });
+  checkbox?.addEventListener("change", () => {
+    if (!error.textContent) return;
+    checkbox.setAttribute("aria-invalid", String(!checkbox.checked));
+    checkbox.closest(".consent-check")?.classList.toggle("is-invalid", !checkbox.checked);
+    error.textContent = checkbox.checked
+      ? ""
+      : "Agree to both policies before continuing.";
   });
 
   form.addEventListener("submit", (event) => {
     event.preventDefault();
-    const missing = checkboxes.filter((checkbox) => !checkbox.checked);
-    checkboxes.forEach((checkbox) => {
-      checkbox.setAttribute("aria-invalid", String(!checkbox.checked));
-      checkbox.closest(".consent-check")?.classList.toggle("is-invalid", !checkbox.checked);
-    });
-    if (missing.length) {
-      error.textContent = `Please confirm both the ${missing.map((checkbox) => checkbox.name === "privacy" ? "Privacy Policy" : "Terms of Service").join(" and ")} before continuing.`;
-      missing[0].focus();
+    const accepted = Boolean(checkbox?.checked);
+    checkbox?.setAttribute("aria-invalid", String(!accepted));
+    checkbox?.closest(".consent-check")?.classList.toggle("is-invalid", !accepted);
+    if (!accepted) {
+      error.textContent = "Agree to both policies before continuing.";
+      checkbox?.focus();
       return;
     }
     error.textContent = "";
@@ -8728,10 +11239,10 @@ function attachAppFloatingWidgetHandlers() {
 // Render the current view into <main>
 // -------------------------------------
 function renderView() {
-  if (!isCurrentPolicyAccepted() && currentView !== "consent") {
-    currentView = "consent";
-  } else if (!isOnboarded() && !["consent", "login"].includes(currentView)) {
+  if (!isOnboarded()) {
     currentView = "login";
+  } else if (!isTourActive && !isCurrentPolicyAccepted() && currentView !== "consent") {
+    currentView = "consent";
   }
 
   if (isFloatingPopupWindow && !["consent", "login"].includes(currentView)) {
@@ -8794,6 +11305,7 @@ function renderView() {
   }
 
   mainEl.innerHTML = `${renderFn()}${renderLockInExitDialog()}${isTourActive ? renderTourOverlay() : ""}${renderAppFloatingWidgets()}`;
+  if (currentView === "habits") requestAnimationFrame(alignHabitWeekToToday);
   constrainAppFloatingWidgets();
   attachAppFloatingWidgetHandlers();
   updateActiveNavButton();
@@ -8825,10 +11337,6 @@ function renderView() {
     attachHabitHandlers();
   }
 
-  if (currentView === "profile") {
-    drawActivityChart("activity-chart");
-  }
-
   if (currentView === "settings") {
     attachSettingsHandlers();
   }
@@ -8851,6 +11359,20 @@ function renderView() {
   if (isTourActive) {
     attachTourHandlers();
   }
+}
+
+function alignHabitWeekToToday() {
+  if (!window.matchMedia("(max-width: 760px)").matches) return;
+  const scroller = document.querySelector(".habit-week-scroll");
+  const table = scroller?.querySelector(".habit-week-table");
+  const todayHeader = table?.querySelector("thead th.is-today");
+  const habitHeader = table?.querySelector("thead th:first-child");
+  if (!scroller || !table || !todayHeader || !habitHeader || scroller.scrollWidth <= scroller.clientWidth) return;
+
+  const visibleDateWidth = scroller.clientWidth - habitHeader.offsetWidth;
+  const currentDayCenter = todayHeader.offsetLeft + todayHeader.offsetWidth / 2;
+  const targetScrollLeft = currentDayCenter - habitHeader.offsetWidth - visibleDateWidth / 2;
+  scroller.scrollLeft = Math.max(0, Math.min(targetScrollLeft, scroller.scrollWidth - scroller.clientWidth));
 }
 
 // -------------------------------------
@@ -8885,7 +11407,7 @@ function applyNavigationLayout() {
     ? state.preferences.navigationMode
     : "auto";
   const effectiveMode = requestedMode === "auto"
-    ? (window.matchMedia("(min-width: 768px)").matches ? "sidebar" : "bottom")
+    ? (window.matchMedia("(min-width: 900px)").matches ? "sidebar" : "bottom")
     : requestedMode;
   const isMobileSidebar = effectiveMode === "sidebar" && window.matchMedia("(max-width: 767px)").matches;
   if (!isMobileSidebar) {
@@ -8920,6 +11442,7 @@ function navigateTo(viewName, pushToHistory = true) {
     console.error(`Cannot navigate: "${viewName}" is not a valid view.`);
     return;
   }
+  hideCustomTooltip();
   if (isTourActive && destination !== tourTargetView) {
     isTourActive = false;
     clearTourPositioning();
@@ -8949,6 +11472,7 @@ function navigateTo(viewName, pushToHistory = true) {
 
   window.scrollTo(0, 0);
   renderView();
+  hideCustomTooltip();
 }
 
 // -------------------------------------
@@ -9009,6 +11533,7 @@ document.addEventListener("keydown", (event) => {
 
 window.addEventListener("resize", () => {
   applyNavigationLayout();
+  requestAnimationFrame(alignHabitWeekToToday);
 });
 
 // -------------------------------------
@@ -9027,16 +11552,10 @@ window.addEventListener("popstate", (event) => {
 function init() {
   initServiceWorkerUpdateNotifications();
   loadState();
-  previouslyOnboarded = isOnboarded();
+  initCustomTooltips();
   isSidebarCollapsed = Boolean(state.preferences.sidebarCollapsed);
   applyNavigationLayout();
   applyTheme();
-
-  if (!isCurrentPolicyAccepted()) {
-    navigateTo("consent", false);
-    console.log("Questify requires local acceptance of the current policy version.");
-    return;
-  }
 
   if (!isOnboarded()) {
     navigateTo("login", true);
@@ -9044,6 +11563,18 @@ function init() {
     return;
   }
 
+  if (!state.user.hasSeenTour && !state.user.hasCompletedTour) {
+    startProductTour();
+    return;
+  }
+
+  if (!isCurrentPolicyAccepted()) {
+    navigateTo("consent", false);
+    console.log("Questify requires local acceptance of the current policy version.");
+    return;
+  }
+
+  loadAnalyticsAfterConsent();
   checkBadges();
 
   if (isLockInFocusWindow) window.scrollTo(0, 0);
@@ -9073,7 +11604,7 @@ function renderErrorBoundary(error) {
   appRoot.innerHTML = `
     <div class="error-boundary">
       <div class="error-boundary__card">
-        <div class="error-boundary__icon">⚠️</div>
+        <div class="error-boundary__icon">${renderAppIcon("alert")}</div>
         <h2>Something went wrong</h2>
         <p class="text-muted">
           Questify couldn't start properly. This is usually caused by corrupted local data.
