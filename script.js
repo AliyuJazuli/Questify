@@ -5813,7 +5813,7 @@ function renderLockInStickyNote() {
         <label id="lockin-note-title" for="lockin-note-input">Sticky note</label>
         <span id="lockin-note-saved" role="status">${savedNote ? "Saved to Sticky Notes" : "Session only"}</span>
         ${isSessionNoteWindow ? `
-          <button type="button" class="btn-secondary btn-sm" id="lockin-session-note-pip-btn">${isSessionNotePictureInPictureOpen() ? "Unpin note" : "Pin note above windows"}</button>
+          <button type="button" class="btn-secondary btn-sm" id="lockin-session-note-pip-btn" aria-label="${isSessionNotePictureInPictureOpen() ? "Unpin session note" : "Pin session note above other windows"}">${isSessionNotePictureInPictureOpen() ? "Unpin note" : "Pin note"}</button>
           <button type="button" class="btn-secondary btn-sm" data-session-note-window-close aria-label="Close sticky note">×</button>
         ` : ""}
       </div>
@@ -5828,7 +5828,7 @@ function renderLockInStickyNote() {
       </div>
       <div class="lockin-note-actions">
         ${!isSessionNoteWindow
-          ? `<button type="button" class="btn-secondary btn-sm" id="lockin-session-note-pip-btn">${isSessionNotePictureInPictureOpen() ? "Unpin note" : "Pin note above windows"}</button>`
+          ? `<button type="button" class="btn-secondary btn-sm" id="lockin-session-note-pip-btn" aria-label="${isSessionNotePictureInPictureOpen() ? "Unpin session note" : "Pin session note above other windows"}">${isSessionNotePictureInPictureOpen() ? "Unpin note" : "Pin note"}</button>`
           : ""}
         <button type="button" class="btn-secondary btn-sm" id="lockin-save-note-btn">${savedNote ? "Update Sticky Notes" : "Save to Sticky Notes"}</button>
       </div>
@@ -6038,7 +6038,9 @@ function isSessionNotePictureInPictureOpen() {
 function updateSessionNotePictureInPictureButton() {
   const button = document.getElementById("lockin-session-note-pip-btn");
   if (button) {
-    button.textContent = isSessionNotePictureInPictureOpen() ? "Unpin note" : "Pin note above windows";
+    const isPinned = isSessionNotePictureInPictureOpen();
+    button.textContent = isPinned ? "Unpin note" : "Pin note";
+    button.setAttribute("aria-label", isPinned ? "Unpin session note" : "Pin session note above other windows");
   }
 }
 
@@ -6387,7 +6389,7 @@ function getPictureInPictureWindowSize(items) {
   const hasTimer = items.some((item) => item.kind === "timer");
   const width = noteCount ? 400 : 300;
   const height = hasTimer
-    ? noteCount ? Math.min(760, 520 + (noteCount - 1) * 220) : 320
+    ? noteCount ? Math.min(800, 600 + (noteCount - 1) * 220) : 320
     : Math.min(700, 360 + Math.max(0, noteCount - 1) * 220);
   return { width, height };
 }
@@ -6504,7 +6506,7 @@ function renderLockInFocusWindow() {
         <div class="lockin-focus-window__brand">
           <div><p class="dashboard-section__eyebrow">FOCUS SPACE</p><h1 id="lockin-focus-window-title">${escapeHTML(active?.title || "Questify Lock In")}</h1></div>
         </div>
-        ${active ? `<button type="button" id="lockin-picture-in-picture-btn" class="btn-secondary btn-sm" aria-label="Toggle timer Picture-in-Picture">${isPictureInPictureItemPinned({ kind: "timer", id: active.id }) ? "Unpin timer" : "Pin timer above windows"}</button>` : ""}
+        ${active ? `<button type="button" id="lockin-picture-in-picture-btn" class="btn-secondary btn-sm" aria-label="${isPictureInPictureItemPinned({ kind: "timer", id: active.id }) ? "Unpin timer" : "Pin timer above other windows"}">${isPictureInPictureItemPinned({ kind: "timer", id: active.id }) ? "Unpin timer" : "Pin timer"}</button>` : ""}
         <button type="button" id="lockin-focus-window-close" class="btn-secondary btn-sm">Close</button>
       </header>
       ${renderLockInPanel()}
@@ -6516,9 +6518,9 @@ function updateLockInPictureInPictureButton() {
   const button = document.getElementById("lockin-picture-in-picture-btn");
   if (button) {
     const active = getActiveLockIn();
-    button.textContent = active && isPictureInPictureItemPinned({ kind: "timer", id: active.id })
-      ? "Unpin timer"
-      : "Pin timer above windows";
+    const isPinned = Boolean(active && isPictureInPictureItemPinned({ kind: "timer", id: active.id }));
+    button.textContent = isPinned ? "Unpin timer" : "Pin timer";
+    button.setAttribute("aria-label", isPinned ? "Unpin timer" : "Pin timer above other windows");
   }
 }
 
@@ -6697,7 +6699,7 @@ function renderLockInPanel() {
               ? `<button type="button" class="btn-secondary btn-sm lockin-open-window-btn">Open focus window ↗</button>`
               : ""}
             ${!isLockInFocusWindow && !isLockInTimerWindow
-              ? `<button type="button" class="btn-secondary btn-sm" id="lockin-picture-in-picture-btn" aria-label="Toggle timer Picture-in-Picture">${isPictureInPictureItemPinned({ kind: "timer", id: active.id }) ? "Unpin timer" : "Pin timer above windows"}</button>`
+              ? `<button type="button" class="btn-secondary btn-sm" id="lockin-picture-in-picture-btn" aria-label="${isPictureInPictureItemPinned({ kind: "timer", id: active.id }) ? "Unpin timer" : "Pin timer above other windows"}">${isPictureInPictureItemPinned({ kind: "timer", id: active.id }) ? "Unpin timer" : "Pin timer"}</button>`
               : ""}
           </div>
         </div>
@@ -7530,7 +7532,7 @@ function renderStickyNotePopup() {
         <div class="sticky-note-card__header">
           <span class="sticky-note-card__pin-indicator">Sticky note</span>
           <span class="sticky-note-card__updated">${escapeHTML(formatRelativeTime(note.updatedAt))}</span>
-          <button type="button" class="btn-secondary btn-sm" id="saved-note-pip-btn">${isPinnedAboveWindows ? "Unpin note" : "Pin above windows"}</button>
+          <button type="button" class="btn-secondary btn-sm" id="saved-note-pip-btn" aria-label="${isPinnedAboveWindows ? "Unpin note" : "Pin note above other windows"}">${isPinnedAboveWindows ? "Unpin note" : "Pin note"}</button>
           <button type="button" class="btn-secondary btn-sm" data-note-window-close aria-label="Close sticky note">×</button>
         </div>
         <label class="sr-only" for="note-window-title">Note title</label>
@@ -7558,13 +7560,18 @@ function renderStickyNotePopup() {
 
 function updateSavedNotePictureInPictureButton() {
   const button = document.getElementById("saved-note-pip-btn");
-  if (button) button.textContent = isPictureInPictureItemPinned({ kind: "saved-note", id: stickyNoteWindowId })
-    ? "Unpin note"
-    : "Pin note above windows";
+  if (button) {
+    const isPinned = isPictureInPictureItemPinned({ kind: "saved-note", id: stickyNoteWindowId });
+    button.textContent = isPinned ? "Unpin note" : "Pin note";
+    button.setAttribute("aria-label", isPinned ? "Unpin note" : "Pin note above other windows");
+  }
   document.querySelectorAll("[data-note-pip]").forEach((noteButton) => {
-    noteButton.textContent = isPictureInPictureItemPinned({ kind: "saved-note", id: noteButton.dataset.notePip })
-      ? "Unpin note"
-      : "Pin above windows";
+    const isPinned = isPictureInPictureItemPinned({ kind: "saved-note", id: noteButton.dataset.notePip });
+    const label = noteButton.querySelector(".sticky-note-card__pin-label");
+    const shortLabel = noteButton.querySelector(".sticky-note-card__pin-label-short");
+    if (label) label.textContent = isPinned ? "Unpin note" : "Pin note";
+    if (shortLabel) shortLabel.textContent = isPinned ? "Unpin" : "Pin";
+    noteButton.setAttribute("aria-label", isPinned ? "Unpin note" : "Pin note above other windows");
   });
 }
 
@@ -7728,7 +7735,7 @@ function renderFloatingPopupMarkup(group, inPictureInPicture = false, pictureInP
       <header class="floating-tool-popup__header">
         <div><p class="eyebrow">QUESTIFY FLOATING TOOLS</p><h1>${escapeHTML(getFloatingPopupLabel(group))}</h1></div>
         <div class="floating-tool-popup__actions">
-          <button type="button" class="btn-secondary btn-sm" data-floating-pip-toggle>${isPinned ? "Unpin window" : "Pin above windows"}</button>
+          <button type="button" class="btn-secondary btn-sm" data-floating-pip-toggle aria-label="${isPinned ? "Unpin window" : "Pin window above other windows"}">${isPinned ? "Unpin window" : "Pin window"}</button>
           <button type="button" class="btn-secondary btn-sm" data-floating-close aria-label="Close popup">×</button>
         </div>
       </header>
@@ -8007,11 +8014,17 @@ async function toggleFloatingPopupPictureInPicture() {
       const currentStatus = document.querySelector("[data-floating-status]");
       if (currentStatus) currentStatus.textContent = "This regular popup may not stay on top. Pin above windows if your browser supports it.";
       const currentButton = document.querySelector("[data-floating-pip-toggle]");
-      if (currentButton) currentButton.textContent = "Pin above windows";
+      if (currentButton) {
+        currentButton.textContent = "Pin window";
+        currentButton.setAttribute("aria-label", "Pin window above other windows");
+      }
       renderFloatingPopupContents();
     }, { once: true });
     const pinButton = document.querySelector("[data-floating-pip-toggle]");
-    if (pinButton) pinButton.textContent = "Unpin window";
+    if (pinButton) {
+      pinButton.textContent = "Unpin window";
+      pinButton.setAttribute("aria-label", "Unpin window");
+    }
     const pinStatus = document.querySelector("[data-floating-status]");
     if (pinStatus) pinStatus.textContent = "Pinned above other windows. This popup remains available as a fallback.";
   } catch (error) {
@@ -8076,8 +8089,8 @@ function renderStickyNoteCard(note) {
       ${renderStickyNoteScreenshot(note)}
       <div class="sticky-note-card__actions">
         ${renderStickyNoteScreenshotButton(note.id)}
-        <button type="button" class="btn-secondary btn-sm sticky-note-card__pin" data-note-pip="${escapeAttribute(note.id)}" aria-label="${isPinnedAboveWindows ? "Unpin note" : "Pin note above windows"}">
-          <span class="sticky-note-card__pin-label">${isPinnedAboveWindows ? "Unpin note" : "Pin above windows"}</span>
+        <button type="button" class="btn-secondary btn-sm sticky-note-card__pin" data-note-pip="${escapeAttribute(note.id)}" aria-label="${isPinnedAboveWindows ? "Unpin note" : "Pin note above other windows"}">
+          <span class="sticky-note-card__pin-label">${isPinnedAboveWindows ? "Unpin note" : "Pin note"}</span>
           <span class="sticky-note-card__pin-label-short" aria-hidden="true">${isPinnedAboveWindows ? "Unpin" : "Pin"}</span>
         </button>
         ${renderStickyNoteQuickFormatButtons(note.id)}

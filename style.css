@@ -1306,6 +1306,8 @@ body.is-lockin-focus-window .lockin-panel__actions button {
 }
 
 .sticky-note-card {
+  container-name: sticky-note-card;
+  container-type: inline-size;
   display: grid;
   min-width: 0;
   width: min(100%, 440px);
@@ -17364,7 +17366,7 @@ body.nav-layout-sidebar .app-nav-secondary .app-nav-section + .app-nav-section {
     display: none;
   }
 
-  .sticky-note-card__pin-label-short {
+  .sticky-notes-grid > .sticky-note-card > .sticky-note-card__actions .sticky-note-card__pin-label-short {
     display: inline;
   }
 }
@@ -17627,7 +17629,7 @@ body.has-pinned-timer.has-pinned-note .questify-pip-layout {
 }
 
 body.has-pinned-timer.has-pinned-note .questify-pip-layout .lockin-pip__clock {
-  width: min(100%, 108px);
+  width: min(100%, 128px);
 }
 
 .questify-pip-layout .lockin-pip {
@@ -18037,4 +18039,25 @@ body.nav-layout-sidebar.is-nav-collapsed .app-header .nav-label {
   border-color: rgba(131, 58, 42, 0.74);
   background: #a94e37;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 3px 9px rgba(107, 57, 39, 0.22);
+}
+
+@media (max-width: 767.98px) {
+  .lockin-panel__header {
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+
+  .lockin-panel__header-tools {
+    min-width: 0;
+    max-width: 100%;
+    justify-content: flex-start;
+    gap: 0.4rem;
+  }
+
+  .lockin-panel__header-tools > button {
+    min-width: 0;
+    max-width: 100%;
+    white-space: normal;
+    text-align: center;
+  }
 }
