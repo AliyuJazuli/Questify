@@ -2,14 +2,14 @@
   const themeColors = {
     sunset: "#fff1e6",
     ocean: "#071b2c",
-    aurora: "#eaf5f2",
-    forest: "#edf4e9",
+    aurora: "#eaf3fa",
+    forest: "#f3f1e5",
     lavender: "#1d1830",
-    midnight: "#111827",
+    midnight: "#101820",
   };
 
   function syncLegalTheme() {
-    let theme = "sunset";
+    let theme = "aurora";
     try {
       const saved = JSON.parse(localStorage.getItem("questify_state") || "{}");
       const savedTheme = saved.preferences && saved.preferences.theme;

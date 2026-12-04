@@ -1,8 +1,32 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="sunset">
+<html lang="en" data-theme="aurora">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#eaf3fa">
+  <script>
+    try {
+      const savedState = JSON.parse(localStorage.getItem("questify_state") || "null");
+      const savedTheme = savedState?.preferences?.theme;
+      const theme = savedTheme === "dark"
+        ? "midnight"
+        : savedTheme === "light"
+        ? "aurora"
+        : savedTheme;
+      if (["sunset", "ocean", "aurora", "forest", "lavender", "midnight"].includes(theme)) {
+        document.documentElement.dataset.theme = theme;
+        document.querySelector('meta[name="theme-color"]').content =
+          theme === "sunset" ? "#fff1e6"
+            : theme === "ocean" ? "#071b2c"
+            : theme === "aurora" ? "#eaf3fa"
+            : theme === "forest" ? "#f3f1e5"
+            : theme === "lavender" ? "#1d1830"
+            : "#101820";
+      }
+    } catch (error) {
+      console.error("Could not preload the saved Questify theme:", error);
+    }
+  </script>
   <title>Questify — Gamified Habit &amp; Challenge Tracker</title>
   <meta name="description" content="Questify is a gamified habit and challenge tracker with flexible sticky notes, streaks, XP, badges, and a calendar to keep your progress together.">
   <meta name="author" content="Aliyu Muhammad Jazuli">
@@ -42,7 +66,6 @@
   <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
   <link rel="icon" type="image/png" sizes="64x64" href="favicon.png">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
-  <meta name="theme-color" content="#fff1e6">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="Questify">
@@ -115,7 +138,7 @@
             <span class="nav-label">Questify</span>
           </h1>
         </div>
-        <button type="button" class="sidebar-collapse-btn" id="sidebar-collapse-btn" aria-controls="main-nav" aria-label="Collapse navigation" aria-expanded="true" title="Collapse navigation">‹</button>
+        <button type="button" class="sidebar-collapse-btn" id="sidebar-collapse-btn" aria-controls="main-nav" aria-label="Collapse navigation" aria-expanded="true">‹</button>
         <nav class="app-nav" id="main-nav" aria-label="Main navigation">
           <div class="app-nav-primary" aria-label="Primary destinations">
             <div class="app-nav-section" aria-label="Workspace">

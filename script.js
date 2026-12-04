@@ -20,6 +20,7 @@
 const appRoot = document.getElementById("app");
 const mainEl = document.querySelector(".app-main");
 const navButtons = document.querySelectorAll(".app-nav__btn[data-view]");
+let dashboardFabPosition = null;
 
 if (!appRoot || !mainEl) {
   console.error("Fatal: required app containers not found in HTML.");
@@ -94,10 +95,10 @@ const CONFIG = {
 const APP_THEMES = [
   { id: "sunset", name: "Sunset", description: "Rounded, warm and playful", color: "#fff1e6", swatches: ["#fff1e6", "#fb8b68", "#a94e37"] },
   { id: "ocean", name: "Ocean", description: "Crisp coastal glass", color: "#071b2c", swatches: ["#071b2c", "#38bdf8", "#0f6b8f"] },
-  { id: "aurora", name: "Aurora", description: "Soft, airy sea glass", color: "#eaf5f2", swatches: ["#eaf5f2", "#62c7a6", "#176d65"] },
-  { id: "forest", name: "Forest", description: "Quiet botanical editorial", color: "#edf4e9", swatches: ["#edf4e9", "#8dbb75", "#3f6b43"] },
-  { id: "lavender", name: "Lavender", description: "Dreamy, elegant dusk", color: "#1d1830", swatches: ["#1d1830", "#c4a7ff", "#7251b5"] },
-  { id: "midnight", name: "Midnight", description: "Warm ink and quiet amber", color: "#101820", swatches: ["#101820", "#fbbf24", "#9a6f18"] },
+  { id: "aurora", name: "Aurora", description: "Liquid glass in cool sky and sea-glass tones", color: "#eaf3fa", swatches: ["#eaf3fa", "#62c2da", "#286b9b"] },
+  { id: "forest", name: "Forest", description: "Warm earth, olive, and leaf green", color: "#f3f1e5", swatches: ["#f3f1e5", "#98aa60", "#536b34"] },
+  { id: "lavender", name: "Lavender", description: "Liquid glass in a dreamy violet dusk", color: "#1d1830", swatches: ["#1d1830", "#c4a7ff", "#7251b5"] },
+  { id: "midnight", name: "Midnight", description: "Liquid glass in warm ink and quiet amber", color: "#101820", swatches: ["#101820", "#fbbf24", "#9a6f18"] },
 ];
 
 function getDefaultState() {
@@ -122,7 +123,7 @@ function getDefaultState() {
     unlockedBadgeIds: [],
     notifications: [],
     preferences: {
-      theme: "sunset",
+      theme: "aurora",
     fontFamily: "theme",
     textSize: "standard",
     weekStart: "sunday",
@@ -647,7 +648,7 @@ function applyDisplayPreferences(root = document.documentElement) {
 function applyTheme() {
   const activeTheme = APP_THEMES.some((theme) => theme.id === state.preferences.theme)
     ? state.preferences.theme
-    : "sunset";
+    : "aurora";
   document.documentElement.setAttribute("data-theme", activeTheme);
   applyDisplayPreferences();
   if (lockInPictureInPictureWindow && !lockInPictureInPictureWindow.closed) {
@@ -3680,8 +3681,7 @@ function initCustomTooltips() {
       target &&
       target === customTooltipTarget &&
       !target.contains(event.relatedTarget) &&
-      target !== document.activeElement &&
-      !target.contains(document.activeElement)
+      !target.matches(":focus-visible")
     ) {
       hideCustomTooltip();
     }
@@ -7144,7 +7144,7 @@ function attachTourHandlers() {
   const target = document.querySelector(step.selector);
   window.addEventListener("scroll", positionTourOverlay, { passive: true });
   window.addEventListener("resize", positionTourOverlay);
-  if (target && !target.getClientRects().length && window.matchMedia("(max-width: 767px)").matches) {
+  if (target && !target.getClientRects().length && window.matchMedia("(max-width: 767.98px)").matches) {
     document.querySelector(".app-nav")?.classList.add("is-more-open");
     document.getElementById("nav-more-toggle")?.setAttribute("aria-expanded", "true");
   }
@@ -7282,15 +7282,27 @@ function renderStickyNoteContentEditor(note, id) {
   `;
 }
 
-function renderStickyNoteToolbar(noteId) {
+function renderStickyNoteToolbar(noteId, includeQuickFormats = true) {
+  const formats = [
+    { command: "bold", label: "Bold", icon: "<strong>B</strong>", quick: true },
+    { command: "italic", label: "Italic", icon: "<em>I</em>" },
+    { command: "underline", label: "Underline", icon: "<u>U</u>" },
+    { command: "strikeThrough", label: "Strikethrough", icon: "<s>S</s>" },
+    { command: "insertUnorderedList", label: "Bulleted list", icon: "•", quick: true },
+  ].filter((format) => includeQuickFormats || !format.quick);
   return `
     <div class="sticky-note-card__toolbar" role="toolbar" aria-label="Text formatting">
-      <button type="button" data-note-format="bold" data-note-format-id="${escapeAttribute(noteId)}" aria-label="Bold" title="Bold"><strong>B</strong></button>
-      <button type="button" data-note-format="italic" data-note-format-id="${escapeAttribute(noteId)}" aria-label="Italic" title="Italic"><em>I</em></button>
-      <button type="button" data-note-format="underline" data-note-format-id="${escapeAttribute(noteId)}" aria-label="Underline" title="Underline"><u>U</u></button>
-      <button type="button" data-note-format="strikeThrough" data-note-format-id="${escapeAttribute(noteId)}" aria-label="Strikethrough" title="Strikethrough"><s>S</s></button>
-      <button type="button" data-note-format="insertUnorderedList" data-note-format-id="${escapeAttribute(noteId)}" aria-label="Bulleted list" title="Bulleted list">•</button>
+      ${formats.map(({ command, label, icon }) => `
+        <button type="button" data-note-format="${command}" data-note-format-id="${escapeAttribute(noteId)}" aria-label="${label}" title="${label}">${icon}</button>
+      `).join("")}
     </div>
+  `;
+}
+
+function renderStickyNoteQuickFormatButtons(noteId) {
+  return `
+    <button type="button" class="sticky-note-card__format-button sticky-note-card__format-button--bold" data-note-format="bold" data-note-format-id="${escapeAttribute(noteId)}" aria-label="Bold" title="Bold"><strong>B</strong></button>
+    <button type="button" class="sticky-note-card__format-button sticky-note-card__format-button--list" data-note-format="insertUnorderedList" data-note-format-id="${escapeAttribute(noteId)}" aria-label="Bulleted list" title="Bulleted list"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="2.5" cy="3.5" r="0.8" fill="currentColor"></circle><circle cx="2.5" cy="8" r="0.8" fill="currentColor"></circle><circle cx="2.5" cy="12.5" r="0.8" fill="currentColor"></circle><path d="M5 3.5h8M5 8h8M5 12.5h8" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.4"></path></svg></button>
   `;
 }
 
@@ -7302,12 +7314,12 @@ function renderStickyNoteScreenshotButton(noteId) {
   `;
 }
 
-function renderStickyNoteMoreMenu(noteId, content, open = false) {
+function renderStickyNoteMoreMenu(noteId, content, open = false, includeQuickFormats = true) {
   return `
     <details class="sticky-note-card__more" ${open ? "open" : ""}>
       <summary aria-label="More note options" title="More note options"><span aria-hidden="true">•••</span></summary>
       <div class="sticky-note-card__menu">
-        ${renderStickyNoteToolbar(noteId)}
+        ${renderStickyNoteToolbar(noteId, includeQuickFormats)}
         ${content}
       </div>
     </details>
@@ -8057,6 +8069,7 @@ function renderStickyNoteCard(note) {
       <div class="sticky-note-card__header">
         <input id="note-title-${escapeAttribute(note.id)}" class="sticky-note-card__title" type="text" maxlength="80" value="${escapeAttribute(note.title)}" data-note-title="${escapeAttribute(note.id)}" aria-label="Note title">
         <span class="sticky-note-card__updated">${escapeHTML(formatRelativeTime(note.updatedAt))}</span>
+        <button type="button" class="sticky-note-card__favorite-toggle ${note.favorite ? "is-favorite" : ""}" data-note-favorite="${escapeAttribute(note.id)}" aria-label="${note.favorite ? "Remove from" : "Add to"} favorites: ${escapeAttribute(note.title)}" aria-pressed="${Boolean(note.favorite)}" title="${note.favorite ? "Remove from favorites" : "Add to favorites"}">${note.favorite ? "★" : "☆"}</button>
       </div>
       <label class="sr-only" for="note-content-${escapeAttribute(note.id)}">Note content</label>
       ${renderStickyNoteContentEditor(note, `note-content-${note.id}`)}
@@ -8067,6 +8080,7 @@ function renderStickyNoteCard(note) {
           <span class="sticky-note-card__pin-label">${isPinnedAboveWindows ? "Unpin note" : "Pin above windows"}</span>
           <span class="sticky-note-card__pin-label-short" aria-hidden="true">${isPinnedAboveWindows ? "Unpin" : "Pin"}</span>
         </button>
+        ${renderStickyNoteQuickFormatButtons(note.id)}
         ${renderStickyNoteMoreMenu(note.id, `
           <div class="sticky-note-card__colors" role="group" aria-label="Note color">
             ${LOCKIN_NOTE_COLORS.map(({ value, label }) => `
@@ -8075,7 +8089,6 @@ function renderStickyNoteCard(note) {
             <label class="lockin-sticky-note__custom">Custom<input type="color" value="${color}" data-note-custom-color="${escapeAttribute(note.id)}" aria-label="Choose a custom note color"></label>
           </div>
           <div class="sticky-note-card__menu-actions">
-            <button type="button" class="btn-secondary btn-sm sticky-note-card__favorite ${note.favorite ? "is-favorite" : ""}" data-note-favorite="${escapeAttribute(note.id)}" aria-label="${note.favorite ? "Remove from" : "Add to"} favorites: ${escapeAttribute(note.title)}" aria-pressed="${Boolean(note.favorite)}">${note.favorite ? "★ Remove favorite" : "☆ Add to favorites"}</button>
             ${getStickyNoteScreenshot(note) ? `<button type="button" class="btn-secondary btn-sm" data-note-screenshot-remove="${escapeAttribute(note.id)}">Remove screenshot</button>` : ""}
             ${confirmingDelete
               ? `<span class="sticky-note-card__confirm">Delete this note?</span>
@@ -8084,7 +8097,7 @@ function renderStickyNoteCard(note) {
               : `<button type="button" class="btn-delete btn-sm" data-note-delete="${escapeAttribute(note.id)}">Delete note</button>`
             }
           </div>
-        `, confirmingDelete)}
+        `, confirmingDelete, false)}
       </div>
     </article>
   `;
@@ -8379,18 +8392,38 @@ const views = {
       `;
     })()}
 
-    <section class="dashboard-section dashboard-section--tasks" aria-label="Add a challenge">
+    <button type="button" class="dashboard-challenge-fab" id="dashboard-challenge-fab" aria-label="Add a challenge. Drag to reposition." title="Add challenge · drag to reposition" aria-haspopup="dialog" aria-controls="dashboard-quick-add-dialog">
+      <span class="dashboard-challenge-fab__icon" aria-hidden="true">+</span>
+      <span class="dashboard-challenge-fab__grip" aria-hidden="true"></span>
+      <span class="dashboard-challenge-fab__label" aria-hidden="true">New challenge</span>
+    </button>
+    <dialog class="dashboard-quick-add-dialog" id="dashboard-quick-add-dialog" aria-labelledby="quick-add-title">
       <form id="quick-add-form" class="quick-add-form" novalidate>
         <div class="quick-add-form__heading">
-          <label for="quick-add-input" class="quick-add-form__label">Add a challenge</label>
-          <button type="button" class="btn-secondary btn-sm" data-navigate="challenges">Full challenge setup</button>
+          <div class="quick-add-form__hero">
+            <span class="quick-add-form__hero-icon" aria-hidden="true">✦</span>
+            <div>
+              <p class="quick-add-form__eyebrow">QUICK QUEST</p>
+              <h2 class="quick-add-form__label" id="quick-add-title">Make a small win happen</h2>
+            </div>
+          </div>
+          <button type="button" class="quick-add-form__close" data-close-quick-add aria-label="Close dialog">×</button>
+        </div>
+        <p class="quick-add-form__intro">Pick one doable step. You can make it bigger later.</p>
+        <div class="quick-add-form__suggestions" role="group" aria-label="Quick challenge ideas">
+          <button type="button" data-quick-challenge-suggestion="Read for 5 minutes">Read 5 min</button>
+          <button type="button" data-quick-challenge-suggestion="Take a short walk">Take a walk</button>
+          <button type="button" data-quick-challenge-suggestion="Plan tomorrow">Plan tomorrow</button>
         </div>
         <div class="quick-add-form__controls">
           <input
             type="text"
             id="quick-add-input"
-            placeholder="What would feel like a win?"
+            placeholder="Or write your own small win…"
             autocomplete="off"
+            maxlength="${VALIDATION_RULES.challengeTitle.maxLength}"
+            aria-label="Challenge name"
+            aria-describedby="quick-add-error"
           />
           <label class="sr-only" for="quick-add-recurrence">Repeat schedule</label>
           <select id="quick-add-recurrence" class="date-input quick-add-form__repeat">
@@ -8398,8 +8431,10 @@ const views = {
           </select>
           <button type="submit" class="btn">Add challenge</button>
         </div>
+        <p class="error-text" id="quick-add-error" role="alert" aria-live="polite"></p>
+        <button type="button" class="quick-add-form__full-setup" data-navigate="challenges">Build a full challenge <span aria-hidden="true">→</span></button>
       </form>
-    </section>
+    </dialog>
 
     <section class="dashboard-section" aria-labelledby="dashboard-progress-title">
       <div class="dashboard-section__heading">
@@ -9196,6 +9231,124 @@ function attachChallengeListDelegation(listElId) {
   }
 }
 
+function getDashboardFabBounds(fab) {
+  const margin = 12;
+  const width = fab.offsetWidth;
+  const height = fab.offsetHeight;
+  const minLeft = margin;
+  const maxLeft = Math.max(minLeft, window.innerWidth - width - margin);
+  let maxTop = Math.max(margin, window.innerHeight - height - margin);
+  const nav = document.querySelector(".app-nav");
+  if (document.body.classList.contains("nav-layout-bottom") && nav) {
+    const navStyle = getComputedStyle(nav);
+    const navRect = nav.getBoundingClientRect();
+    if (navStyle.visibility !== "hidden" && navRect.height && navRect.top < window.innerHeight) {
+      maxTop = Math.max(margin, Math.min(maxTop, navRect.top - height - margin));
+    }
+  }
+  return { minLeft, maxLeft, minTop: margin, maxTop };
+}
+
+function applyDashboardFabPosition(fab) {
+  if (!dashboardFabPosition) return;
+  const bounds = getDashboardFabBounds(fab);
+  const left = bounds.minLeft + dashboardFabPosition.x * (bounds.maxLeft - bounds.minLeft);
+  const top = bounds.minTop + dashboardFabPosition.y * (bounds.maxTop - bounds.minTop);
+  fab.style.left = `${left}px`;
+  fab.style.top = `${top}px`;
+  fab.style.right = "auto";
+  fab.style.bottom = "auto";
+}
+
+window.addEventListener("resize", () => {
+  const fab = document.getElementById("dashboard-challenge-fab");
+  if (fab) applyDashboardFabPosition(fab);
+});
+
+function attachDashboardFabHandlers(fab, dialog) {
+  applyDashboardFabPosition(fab);
+  let pointer = null;
+  let suppressClickUntil = 0;
+
+  fab.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0 || event.isPrimary === false) return;
+    const rect = fab.getBoundingClientRect();
+    pointer = {
+      id: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      left: rect.left,
+      top: rect.top,
+      moved: false,
+    };
+    fab.setPointerCapture(event.pointerId);
+  });
+
+  fab.addEventListener("pointermove", (event) => {
+    if (!pointer || event.pointerId !== pointer.id) return;
+    if (!pointer.moved && Math.hypot(event.clientX - pointer.startX, event.clientY - pointer.startY) < 6) return;
+    if (!pointer.moved) {
+      pointer.moved = true;
+      fab.classList.add("is-dragging");
+      fab.style.left = `${pointer.left}px`;
+      fab.style.top = `${pointer.top}px`;
+      fab.style.right = "auto";
+      fab.style.bottom = "auto";
+    }
+    event.preventDefault();
+    const bounds = getDashboardFabBounds(fab);
+    const left = Math.max(bounds.minLeft, Math.min(bounds.maxLeft, pointer.left + event.clientX - pointer.startX));
+    const top = Math.max(bounds.minTop, Math.min(bounds.maxTop, pointer.top + event.clientY - pointer.startY));
+    fab.style.left = `${left}px`;
+    fab.style.top = `${top}px`;
+  });
+
+  const finishPointer = (event) => {
+    if (!pointer || event.pointerId !== pointer.id) return;
+    const drag = pointer;
+    pointer = null;
+    if (!drag.moved) return;
+
+    const bounds = getDashboardFabBounds(fab);
+    const rect = fab.getBoundingClientRect();
+    const left = rect.left + rect.width / 2 < window.innerWidth / 2
+      ? bounds.minLeft
+      : bounds.maxLeft;
+    const top = Math.max(bounds.minTop, Math.min(bounds.maxTop, rect.top));
+    fab.classList.remove("is-dragging");
+    fab.classList.add("is-snapping");
+    requestAnimationFrame(() => {
+      fab.style.left = `${left}px`;
+      fab.style.top = `${top}px`;
+      dashboardFabPosition = {
+        x: bounds.maxLeft === bounds.minLeft ? 1 : (left - bounds.minLeft) / (bounds.maxLeft - bounds.minLeft),
+        y: bounds.maxTop === bounds.minTop ? 1 : (top - bounds.minTop) / (bounds.maxTop - bounds.minTop),
+      };
+    });
+    window.setTimeout(() => fab.classList.remove("is-snapping"), 280);
+    suppressClickUntil = Date.now() + 400;
+  };
+  fab.addEventListener("pointerup", finishPointer);
+  fab.addEventListener("pointercancel", finishPointer);
+
+  fab.addEventListener("click", (event) => {
+    if (Date.now() < suppressClickUntil) {
+      event.preventDefault();
+      return;
+    }
+    if (typeof dialog?.showModal !== "function") {
+      showToast("Your browser does not support the challenge dialog.");
+      return;
+    }
+    dialog.showModal();
+    fab.classList.add("is-opening");
+    window.setTimeout(() => fab.classList.remove("is-opening"), 420);
+    if (!window.matchMedia("(pointer: coarse)").matches) {
+      document.getElementById("quick-add-input")?.focus();
+    }
+  });
+}
+
 // -------------------------------------
 // Wire up the dashboard view after it's rendered
 // -------------------------------------
@@ -9234,11 +9387,37 @@ function attachDashboardHandlers() {
     });
   }
 
+  const quickAddDialog = document.getElementById("dashboard-quick-add-dialog");
+  const challengeFab = document.getElementById("dashboard-challenge-fab");
+  if (challengeFab) attachDashboardFabHandlers(challengeFab, quickAddDialog);
+
+  document.querySelector("[data-close-quick-add]")?.addEventListener("click", () => {
+    quickAddDialog?.close();
+  });
+  quickAddDialog?.addEventListener("click", (event) => {
+    if (event.target === quickAddDialog) quickAddDialog.close();
+  });
+
   const quickAddForm = document.getElementById("quick-add-form");
+  const quickAddInput = document.getElementById("quick-add-input");
+  document.querySelectorAll("[data-quick-challenge-suggestion]").forEach((suggestion) => {
+    suggestion.addEventListener("click", () => {
+      if (!quickAddInput) return;
+      quickAddInput.value = suggestion.dataset.quickChallengeSuggestion;
+      quickAddInput.classList.remove("input-error");
+      document.getElementById("quick-add-error").textContent = "";
+      document.querySelectorAll("[data-quick-challenge-suggestion]").forEach((button) => {
+        button.classList.toggle("is-selected", button === suggestion);
+      });
+      quickAddInput.focus();
+    });
+  });
+
   if (quickAddForm) {
     quickAddForm.addEventListener("submit", (e) => {
       e.preventDefault();
       const input = document.getElementById("quick-add-input");
+      const errorEl = document.getElementById("quick-add-error");
 
       const result = validateText(input.value, {
         ...VALIDATION_RULES.challengeTitle,
@@ -9246,16 +9425,31 @@ function attachDashboardHandlers() {
       });
 
       if (!result.isValid) {
-        showToast(escapeHTML(result.errorMessage));
+        if (errorEl) errorEl.textContent = result.errorMessage;
+        input.classList.add("input-error");
+        input.focus();
         return;
       }
 
+      if (errorEl) errorEl.textContent = "";
+      input.classList.remove("input-error");
       const recurrence = document.getElementById("quick-add-recurrence")?.value || "none";
       if (!addChallenge(result.value, "easy", getTodayDateString(), "general", recurrence)) {
         showToast("Could not add that challenge. Check the name and try again.", "error");
         return;
       }
+      quickAddDialog?.close();
       renderView();
+      showToast("Quick quest added. One small win at a time.");
+    });
+
+    quickAddInput?.addEventListener("input", (event) => {
+      event.currentTarget.classList.remove("input-error");
+      const errorEl = document.getElementById("quick-add-error");
+      if (errorEl) errorEl.textContent = "";
+      document.querySelectorAll("[data-quick-challenge-suggestion]").forEach((button) => {
+        button.classList.remove("is-selected");
+      });
     });
   }
 
@@ -10809,7 +11003,7 @@ function attachSettingsHandlers() {
       saveState();
       applyTheme();
       renderView();
-      document.getElementById(id)?.focus();
+      (document.getElementById(`mobile-select-trigger-${id}`) || document.getElementById(id))?.focus();
     });
   });
 
@@ -11360,10 +11554,248 @@ function attachAppFloatingWidgetHandlers() {
   });
 }
 
+const MOBILE_SELECT_MEDIA_QUERY = "(max-width: 767.98px)";
+const mobileSelectControls = new WeakMap();
+let mobileSelectDialog = null;
+let activeMobileSelect = null;
+let mobileSelectMediaQuery = null;
+let mobileSelectMutationObserver = null;
+let mobileSelectId = 0;
+
+function getMobileSelectDialog() {
+  if (mobileSelectDialog?.isConnected) return mobileSelectDialog;
+
+  const dialog = document.createElement("dialog");
+  if (typeof dialog.showModal !== "function") return null;
+
+  dialog.id = "mobile-select-dialog";
+  dialog.className = "mobile-select-dialog";
+
+  const header = document.createElement("div");
+  header.className = "mobile-select-dialog__header";
+
+  const title = document.createElement("h2");
+  title.id = "mobile-select-dialog-title";
+
+  const closeButton = document.createElement("button");
+  closeButton.type = "button";
+  closeButton.className = "mobile-select-dialog__close";
+  closeButton.setAttribute("aria-label", "Close options");
+  closeButton.textContent = "×";
+  closeButton.addEventListener("click", () => dialog.close());
+
+  const options = document.createElement("div");
+  options.className = "mobile-select-dialog__options";
+  options.setAttribute("role", "listbox");
+  options.setAttribute("aria-labelledby", title.id);
+
+  header.append(title, closeButton);
+  dialog.append(header, options);
+  dialog.setAttribute("aria-labelledby", title.id);
+  dialog.addEventListener("click", (event) => {
+    if (event.target === dialog) dialog.close();
+  });
+  dialog.addEventListener("close", () => {
+    const active = activeMobileSelect;
+    activeMobileSelect = null;
+    if (!active) return;
+    active.trigger.setAttribute("aria-expanded", "false");
+    if (active.trigger.isConnected) active.trigger.focus({ preventScroll: true });
+  });
+  document.body.appendChild(dialog);
+  mobileSelectDialog = dialog;
+  return dialog;
+}
+
+function getMobileSelectLabel(select) {
+  const explicitLabel = select.getAttribute("aria-label");
+  if (explicitLabel) return explicitLabel;
+
+  const labels = Array.from(select.labels || []);
+  const text = labels.map((label) => {
+    const copy = label.cloneNode(true);
+    copy.querySelectorAll("select, button").forEach((element) => element.remove());
+    return copy.textContent.replace(/\s+/g, " ").trim();
+  }).filter(Boolean).join(" ");
+
+  return text || select.getAttribute("name") || "Choose an option";
+}
+
+function updateMobileSelectTrigger(select, trigger, label) {
+  const selectedOption = select.options[select.selectedIndex];
+  const valueLabel = selectedOption?.textContent.trim() || "Choose an option";
+  trigger.textContent = valueLabel;
+  trigger.setAttribute("aria-label", `${label}: ${valueLabel}`);
+  trigger.setAttribute("aria-required", String(select.required));
+  trigger.setAttribute("aria-invalid", String(select.getAttribute("aria-invalid") === "true"));
+  trigger.disabled = select.disabled;
+}
+
+function openMobileSelect(select, trigger, label) {
+  const dialog = getMobileSelectDialog();
+  if (!dialog) {
+    select.focus();
+    return;
+  }
+
+  const title = dialog.querySelector("#mobile-select-dialog-title");
+  const optionsContainer = dialog.querySelector(".mobile-select-dialog__options");
+  title.textContent = label;
+  optionsContainer.replaceChildren();
+
+  let selectedButton = null;
+  Array.from(select.options).forEach((option, index) => {
+    if (option.hidden) return;
+
+    const optionButton = document.createElement("button");
+    const isSelected = select.selectedIndex === index;
+    const isGroupDisabled = option.parentElement?.tagName === "OPTGROUP"
+      && option.parentElement.disabled;
+    optionButton.type = "button";
+    optionButton.className = "mobile-select-dialog__option";
+    optionButton.setAttribute("role", "option");
+    optionButton.setAttribute("aria-selected", String(isSelected));
+    optionButton.disabled = option.disabled || isGroupDisabled;
+    optionButton.textContent = option.textContent.trim();
+    if (isSelected) {
+      optionButton.classList.add("is-selected");
+      selectedButton = optionButton;
+    }
+
+    optionButton.addEventListener("click", () => {
+      const changed = select.value !== option.value;
+      select.selectedIndex = index;
+      updateMobileSelectTrigger(select, trigger, label);
+      activeMobileSelect = null;
+      trigger.setAttribute("aria-expanded", "false");
+      dialog.close();
+      trigger.focus({ preventScroll: true });
+      if (changed) select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    optionsContainer.appendChild(optionButton);
+  });
+
+  activeMobileSelect = { select, trigger };
+  trigger.setAttribute("aria-expanded", "true");
+  dialog.showModal();
+  (selectedButton || optionsContainer.querySelector("button:not(:disabled)"))
+    ?.focus({ preventScroll: true });
+}
+
+function enhanceMobileSelect(select) {
+  const existing = mobileSelectControls.get(select);
+  if (existing) {
+    updateMobileSelectTrigger(select, existing.trigger, existing.label);
+    return;
+  }
+
+  const label = getMobileSelectLabel(select);
+  const trigger = document.createElement("button");
+  trigger.type = "button";
+  trigger.className = `mobile-select-trigger ${select.className}`.trim();
+  trigger.id = select.id
+    ? `mobile-select-trigger-${select.id}`
+    : `mobile-select-trigger-${++mobileSelectId}`;
+  trigger.setAttribute("role", "combobox");
+  trigger.setAttribute("aria-haspopup", "dialog");
+  trigger.setAttribute("aria-expanded", "false");
+  trigger.setAttribute("aria-controls", "mobile-select-dialog");
+  if (select.getAttribute("aria-describedby")) {
+    trigger.setAttribute("aria-describedby", select.getAttribute("aria-describedby"));
+  }
+  if (select.title) trigger.title = select.title;
+  trigger.addEventListener("click", () => openMobileSelect(select, trigger, label));
+  trigger.addEventListener("keydown", (event) => {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    event.preventDefault();
+    openMobileSelect(select, trigger, label);
+  });
+
+  const labels = Array.from(select.labels || []);
+  const labelClickHandlers = labels.map((associatedLabel) => {
+    const handler = (event) => {
+      if (event.target === trigger || trigger.contains(event.target)) return;
+      event.preventDefault();
+      trigger.click();
+    };
+    associatedLabel.addEventListener("click", handler);
+    return { label: associatedLabel, handler };
+  });
+  const originalTabIndex = select.getAttribute("tabindex");
+  const originalAriaHidden = select.getAttribute("aria-hidden");
+  const updateTrigger = () => updateMobileSelectTrigger(select, trigger, label);
+
+  select.classList.add("mobile-select-source");
+  select.setAttribute("aria-hidden", "true");
+  select.tabIndex = -1;
+  select.addEventListener("change", updateTrigger);
+  select.insertAdjacentElement("beforebegin", trigger);
+  mobileSelectControls.set(select, {
+    trigger,
+    label,
+    labels: labelClickHandlers,
+    updateTrigger,
+    originalTabIndex,
+    originalAriaHidden,
+  });
+  updateTrigger();
+}
+
+function removeMobileSelectEnhancement(select) {
+  const control = mobileSelectControls.get(select);
+  if (!control) return;
+  if (activeMobileSelect?.select === select) {
+    activeMobileSelect = null;
+    if (mobileSelectDialog?.open) mobileSelectDialog.close();
+  }
+
+  control.labels.forEach(({ label, handler }) => label.removeEventListener("click", handler));
+  select.removeEventListener("change", control.updateTrigger);
+  select.classList.remove("mobile-select-source");
+  if (control.originalTabIndex === null) select.removeAttribute("tabindex");
+  else select.setAttribute("tabindex", control.originalTabIndex);
+  if (control.originalAriaHidden === null) select.removeAttribute("aria-hidden");
+  else select.setAttribute("aria-hidden", control.originalAriaHidden);
+  control.trigger.remove();
+  mobileSelectControls.delete(select);
+}
+
+function syncMobileSelectControls(root = document) {
+  if (activeMobileSelect && !activeMobileSelect.select.isConnected) {
+    activeMobileSelect = null;
+    if (mobileSelectDialog?.open) mobileSelectDialog.close();
+  }
+
+  const isMobile = window.matchMedia(MOBILE_SELECT_MEDIA_QUERY).matches;
+  Array.from(root.querySelectorAll("select")).forEach((select) => {
+    if (isMobile) enhanceMobileSelect(select);
+    else removeMobileSelectEnhancement(select);
+  });
+}
+
+function installMobileSelectEnhancement() {
+  if (mobileSelectMediaQuery) return;
+  mobileSelectMediaQuery = window.matchMedia(MOBILE_SELECT_MEDIA_QUERY);
+
+  const handleViewportChange = () => syncMobileSelectControls();
+  if (mobileSelectMediaQuery.addEventListener) {
+    mobileSelectMediaQuery.addEventListener("change", handleViewportChange);
+  } else {
+    mobileSelectMediaQuery.addListener(handleViewportChange);
+  }
+
+  if ("MutationObserver" in window && mainEl) {
+    mobileSelectMutationObserver = new MutationObserver(() => syncMobileSelectControls(mainEl));
+    mobileSelectMutationObserver.observe(mainEl, { childList: true, subtree: true });
+  }
+}
+
 // -------------------------------------
 // Render the current view into <main>
 // -------------------------------------
 function renderView() {
+  installMobileSelectEnhancement();
+
   if (!isOnboarded()) {
     currentView = "login";
   } else if (!isTourActive && !isCurrentPolicyAccepted() && currentView !== "consent") {
@@ -11430,6 +11862,7 @@ function renderView() {
   }
 
   mainEl.innerHTML = `${renderFn()}${renderLockInExitDialog()}${isTourActive ? renderTourOverlay() : ""}${renderAppFloatingWidgets()}`;
+  syncMobileSelectControls(mainEl);
   if (currentView === "habits") requestAnimationFrame(alignHabitWeekToToday);
   constrainAppFloatingWidgets();
   attachAppFloatingWidgetHandlers();
@@ -11534,7 +11967,7 @@ function applyNavigationLayout() {
   const effectiveMode = requestedMode === "auto"
     ? (window.matchMedia("(min-width: 900px)").matches ? "sidebar" : "bottom")
     : requestedMode;
-  const isMobileSidebar = effectiveMode === "sidebar" && window.matchMedia("(max-width: 767px)").matches;
+  const isMobileSidebar = effectiveMode === "sidebar" && window.matchMedia("(max-width: 767.98px)").matches;
   if (!isMobileSidebar) {
     isMobileNavigationOpen = false;
   }
@@ -11617,7 +12050,7 @@ const sidebarCollapseButton = document.getElementById("sidebar-collapse-btn");
 if (sidebarCollapseButton) {
   sidebarCollapseButton.addEventListener("click", () => {
     if (document.body.classList.contains("nav-layout-sidebar") &&
-        window.matchMedia("(max-width: 767px)").matches) {
+        window.matchMedia("(max-width: 767.98px)").matches) {
       isMobileNavigationOpen = !isMobileNavigationOpen;
       applyNavigationLayout();
       return;
