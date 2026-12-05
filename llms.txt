@@ -1,0 +1,19 @@
+# Questify
+
+> Questify is a free, installable web app for tracking habits, daily challenges, focus sessions, and personal progress.
+
+Questify helps people build routines with habit check-ins, streaks, XP, levels, badges, a calendar, and weekly, monthly, and yearly activity summaries. It also includes a focus timer and a library for personal sticky notes.
+
+## Product information
+
+- [About Questify](https://questify-hydev.netlify.app/about.html): Product overview and feature descriptions.
+- [Questify app](https://questify-hydev.netlify.app/): Interactive application. The app interface requires JavaScript.
+- [Privacy Policy](https://questify-hydev.netlify.app/privacy.html): Local data storage, optional analytics, and browser reminders.
+- [Terms of Service](https://questify-hydev.netlify.app/terms.html): Terms and service limitations.
+
+## Important details
+
+- Questify is free to use and does not require an account.
+- Habit, challenge, and progress data is stored in the user's browser and does not sync to a Questify account.
+- The installable web app can work offline after its application files are cached.
+- Product features and availability may change; consult the app and linked policy pages for current details.

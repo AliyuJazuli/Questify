@@ -716,10 +716,50 @@ function isRunningStandalone() {
   );
 }
 
+function getManualInstallInstructions() {
+  const userAgent = window.navigator.userAgent || "";
+  const isIOS = /iPad|iPhone|iPod/i.test(userAgent) ||
+    (window.navigator.platform === "MacIntel" && window.navigator.maxTouchPoints > 1);
+
+  if (isIOS) {
+    return {
+      description: "Add Questify to your Home Screen from your browser's Share menu.",
+      steps: [
+        "Tap the Share button in your browser.",
+        "Choose Add to Home Screen. Scroll the menu if you don't see it.",
+        "Tap Add to confirm.",
+      ],
+    };
+  }
+
+  if (/Android/i.test(userAgent)) {
+    return {
+      description: "Use your browser menu to add Questify to your phone.",
+      steps: [
+        "Open the browser menu (⋮).",
+        "Tap Install app or Add to Home screen.",
+        "Confirm by tapping Install or Add.",
+      ],
+    };
+  }
+
+  return {
+    description: "Use your browser menu to install Questify on this device.",
+    steps: [
+      "Open the browser menu.",
+      "Choose Install Questify or Install app.",
+      "Confirm the browser's installation prompt.",
+    ],
+  };
+}
+
 // -------------------------------------
 // PWA install: Settings section markup
 // -------------------------------------
 function renderInstallSection() {
+  const hasNativeInstallPrompt = Boolean(deferredInstallPrompt);
+  const manualInstall = hasNativeInstallPrompt ? null : getManualInstallInstructions();
+
   if (isRunningStandalone() || isAppInstalled) {
     return `
       <div class="settings-section card">
@@ -751,9 +791,11 @@ function renderInstallSection() {
       <div class="settings-row">
         <div>
           <div>Install Questify</div>
-          <div class="text-muted">Add the app to this device for quick access.</div>
+          <div class="text-muted">${manualInstall
+            ? manualInstall.description
+            : "Add the app to this device for quick access."}</div>
         </div>
-        <button id="install-app-btn" class="btn btn-sm">Install app</button>
+        <button id="install-app-btn" class="btn btn-sm" type="button">Install app</button>
       </div>
       ${isConfirmingAppInstall ? `
         <dialog class="settings-install-dialog" id="install-app-dialog" aria-labelledby="install-app-confirm-title" aria-describedby="install-app-confirm-copy">
@@ -762,10 +804,17 @@ function renderInstallSection() {
             <span class="dashboard-section__eyebrow">QUESTIFY FOR THIS DEVICE</span>
           </div>
           <h2 id="install-app-confirm-title">Install Questify?</h2>
-          <p id="install-app-confirm-copy">Add Questify to your home screen or desktop for quick access to your habits and focus tools.</p>
+          <p id="install-app-confirm-copy">${hasNativeInstallPrompt
+            ? "Continue to open your browser's installation prompt."
+            : manualInstall.description}</p>
+          ${manualInstall ? `
+            <ol class="settings-install-dialog__steps">
+              ${manualInstall.steps.map((step) => `<li>${escapeHTML(step)}</li>`).join("")}
+            </ol>
+          ` : ""}
           <div class="settings-install-dialog__actions">
             <button type="button" class="btn-secondary" id="cancel-install-app-btn" autofocus>Not now</button>
-            <button type="button" class="btn" id="confirm-install-app-btn">Continue</button>
+            <button type="button" class="btn" id="confirm-install-app-btn">${hasNativeInstallPrompt ? "Continue" : "Done"}</button>
           </div>
         </dialog>
       ` : ""}
@@ -11213,16 +11262,15 @@ function attachSettingsHandlers() {
   });
 
   document.getElementById("confirm-install-app-btn")?.addEventListener("click", async () => {
-    isConfirmingAppInstall = false;
-    if (installDialog?.open) installDialog.close();
-    else installDialog?.removeAttribute("open");
     const installPrompt = deferredInstallPrompt;
     if (!installPrompt) {
-      renderView();
-      showToast("One-tap installation is not supported in this browser.", "error");
+      closeInstallDialog();
       return;
     }
 
+    isConfirmingAppInstall = false;
+    if (installDialog?.open) installDialog.close();
+    else installDialog?.removeAttribute("open");
     deferredInstallPrompt = null;
     isAppInstallPending = true;
     try {

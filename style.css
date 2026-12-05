@@ -17320,7 +17320,7 @@ body.nav-layout-sidebar .app-nav-secondary .app-nav-section + .app-nav-section {
 
   .settings-install-card .settings-row > button {
     width: auto;
-    min-height: 40px;
+    min-height: 44px;
     padding-inline: 0.75rem;
   }
 
@@ -17540,6 +17540,19 @@ body.nav-layout-sidebar .app-nav-secondary .app-nav-section + .app-nav-section {
   max-width: 48ch;
   color: var(--color-text-muted);
   line-height: 1.55;
+}
+
+.settings-install-dialog__steps {
+  display: grid;
+  gap: 0.55rem;
+  margin: 0;
+  padding-left: 1.35rem;
+  color: var(--color-text-muted);
+  line-height: 1.45;
+}
+
+.settings-install-dialog__steps li {
+  padding-left: 0.15rem;
 }
 
 .settings-install-dialog__actions {

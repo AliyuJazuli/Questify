@@ -1,3 +1,4 @@
+# Public pages and app assets are available for crawling.
 User-agent: *
 Allow: /
 
