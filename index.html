@@ -190,7 +190,11 @@
     </header>
 
     <main class="container app-main" id="main-content" tabindex="-1">
-      <!-- Dynamic content will render here via JS -->
+      <div class="app-startup-fallback" role="status" aria-live="polite">
+        <strong>Loading your Questify space…</strong>
+        <p>If this message stays on screen, reload the page to try again.</p>
+        <a href="./">Reload Questify</a>
+      </div>
     </main>
 
     <footer class="app-footer">
@@ -209,7 +213,7 @@
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
   </div>
 
-  <script src="script.js"></script>
+  <script src="script.js" defer></script>
 
   <!-- Service worker registration - additive only, never blocks app startup
        or touches localStorage. Safe no-op in browsers without support. -->
