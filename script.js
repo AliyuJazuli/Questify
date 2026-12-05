@@ -89,8 +89,11 @@ const CONFIG = {
   MAX_NOTIFICATIONS: 20,
   XP_PER_LEVEL_MULTIPLIER: 100,
   DEFAULT_DAILY_GOAL: 3,
-  HABIT_XP_REWARDS: Object.freeze({ easy: 3, medium: 5, hard: 8 }),
+  HABIT_XP_REWARDS: Object.freeze({ easy: 5, medium: 10, hard: 15 }),
 };
+
+// Preserve the old reconstructed amount for saved check-ins without ledger entries.
+const LEGACY_HABIT_XP_REWARD = 5;
 
 const APP_THEMES = [
   { id: "sunset", name: "Sunset", description: "Rounded, warm and playful", color: "#fff1e6", swatches: ["#fff1e6", "#fb8b68", "#a94e37"] },
@@ -340,7 +343,7 @@ function loadState() {
                   habitId: typeof habit.id === "string" ? habit.id : "legacy",
                   habitTitle: typeof habit.title === "string" ? habit.title : "Habit",
                   date,
-                  amount: CONFIG.HABIT_XP_REWARDS.medium,
+                  amount: LEGACY_HABIT_XP_REWARD,
                 }))
             ),
         user: {
@@ -902,12 +905,18 @@ function updateCharCounter(inputEl, counterEl, maxLength) {
 // -------------------------------------
 const DIFFICULTY_CONFIG = {
   easy: { label: "Easy", xpValue: 10 },
-  medium: { label: "Medium", xpValue: 20 },
-  hard: { label: "Hard", xpValue: 35 },
+  medium: { label: "Medium", xpValue: 15 },
+  hard: { label: "Hard", xpValue: 20 },
 };
 
 function getDifficultyConfig(difficulty) {
   return DIFFICULTY_CONFIG[difficulty] || DIFFICULTY_CONFIG.easy;
+}
+
+function getChallengeXpValue(challenge) {
+  const storedXpValue = Number.isFinite(Number(challenge.xpValue)) ? Number(challenge.xpValue) : 0;
+  if (challenge.isLockIn || challenge.completed || challenge.archived) return storedXpValue;
+  return getDifficultyConfig(challenge.difficulty).xpValue;
 }
 
 // -------------------------------------
@@ -1158,7 +1167,9 @@ function spawnNextRecurrence(sourceChallenge) {
     recurrenceSeriesId: sourceChallenge.recurrenceSeriesId || null,
     title: sourceChallenge.title,
     difficulty: sourceChallenge.difficulty,
-    xpValue: sourceChallenge.xpValue,
+    xpValue: sourceChallenge.isLockIn
+      ? sourceChallenge.xpValue
+      : getDifficultyConfig(sourceChallenge.difficulty).xpValue,
     category: sourceChallenge.category || "general",
     recurrence: sourceChallenge.recurrence,
     scheduledDate: nextDate,
@@ -3333,6 +3344,9 @@ function completeChallenge(id) {
   const challenge = state.challenges.find((c) => c.id === id);
   if (!challenge || challenge.completed) return;
 
+  if (!challenge.isLockIn) {
+    challenge.xpValue = getDifficultyConfig(challenge.difficulty).xpValue;
+  }
   challenge.completed = true;
   challenge.dateCompleted = new Date().toISOString();
   awardXp(challenge.xpValue, { skipSave: true });
@@ -4472,7 +4486,7 @@ function renderFirstTimeWelcomeCard() {
         <p class="text-muted">A tiny, doable step is enough to get your momentum going.</p>
         <div class="welcome-card__suggestion">
           <span class="welcome-card__suggestion-icon" aria-hidden="true">${renderAppIcon("book")}</span>
-          <span><strong>Read for 5 minutes</strong><small>Easy · Learning · +10 XP</small></span>
+          <span><strong>Read for 5 minutes</strong><small>Easy · Learning · +${getDifficultyConfig("easy").xpValue} XP</small></span>
         </div>
       </div>
       <div class="welcome-card__actions">
@@ -5153,21 +5167,21 @@ function renderDayDetailModal() {
 const HABIT_TEMPLATES = [
   {
     id: "balanced-foundations",
-    label: "Balanced daily foundations",
-    stage: "EVERYDAY",
-    description: "A steady mix of health, learning, and reflection.",
+    label: "The Complete Daily Discipline Routine",
+    stage: "FULL ROUTINE",
+    description: "A high-commitment routine covering rest, nutrition, faith, study, digital boundaries, movement, and reflection.",
     recommended: true,
     habits: [
-      { title: "Get at least 7 hours of sleep 😴", description: "Check this off after a night with seven or more hours of sleep.", category: "health", difficulty: "medium" },
-      { title: "Move for 30 minutes 🚶", description: "A brisk walk, workout, sport, or other movement all count.", category: "health", difficulty: "medium" },
-      { title: "Eat one balanced meal 🥗", description: "Include a protein source and fruit or vegetables in one meal.", category: "health", difficulty: "medium" },
-      { title: "Drink water with each main meal 💧", description: "Use meals as a simple reminder to hydrate throughout the day.", category: "health", difficulty: "easy" },
-      { title: "Read or recite Quran for 10 minutes 📖", description: "A short, uninterrupted daily reading or recitation.", category: "personal", difficulty: "medium" },
-      { title: "Complete one 45-minute learning block 🎯", description: "Choose one subject and work without switching tasks.", category: "learning", difficulty: "medium" },
-      { title: "Keep social media under 2 hours 📵", description: "Use your device's screen-time report to check the daily total.", category: "general", difficulty: "medium" },
-      { title: "Choose tomorrow's top priority ✍️", description: "Write down the one task you want to start with tomorrow.", category: "work", difficulty: "easy" },
-      { title: "Keep one 20-minute screen-free wind-down 🌙", description: "Make the last part of the day quieter and easier to settle into.", category: "health", difficulty: "easy" },
-      { title: "Write one sentence about today's progress 🧠", description: "Capture one thing you learned, finished, or want to remember.", category: "personal", difficulty: "easy" },
+      { title: "Sleep 7-8 Hours", description: "Aim for seven to eight hours of sleep and keep a consistent sleep routine.", category: "health", difficulty: "medium" },
+      { title: "Eat healthy meals", description: "Choose nourishing, balanced meals that fit your needs.", category: "health", difficulty: "medium" },
+      { title: "Recite Qur'an", description: "Set aside focused time for Qur'an recitation.", category: "personal", difficulty: "medium" },
+      { title: "Study ≥ 3hrs", description: "Complete at least three focused hours of study, with breaks as needed.", category: "learning", difficulty: "hard" },
+      { title: "Social media ≤ 120mins", description: "Keep non-essential social-media time within two hours using your device's screen-time report.", category: "general", difficulty: "hard" },
+      { title: "Drink water regularly", description: "Use a hydration target appropriate for your body, activity, climate, and medical guidance; do not force a fixed amount.", category: "personal", difficulty: "easy" },
+      { title: "No porn", description: "Avoid pornography for the day.", category: "general", difficulty: "hard" },
+      { title: "Exercise 30 minutes", description: "Complete 30 minutes of exercise at a level appropriate for you.", category: "health", difficulty: "hard" },
+      { title: "Self reflect", description: "Take a few minutes to reflect on your choices and progress today.", category: "personal", difficulty: "easy" },
+      { title: "Plan tomorrow's task", description: "Write down the most important task to begin tomorrow.", category: "work", difficulty: "easy" },
     ],
   },
   {
@@ -5244,9 +5258,9 @@ const HABIT_TEMPLATES = [
 
 function getOrderedHabitTemplates() {
   return [...HABIT_TEMPLATES].sort((left, right) => {
-    const priority = (template) => template.id === "low-friction-starter"
+    const priority = (template) => template.recommended
       ? 0
-      : template.recommended ? 1 : 2;
+      : template.id === "low-friction-starter" ? 1 : 2;
     return priority(left) - priority(right);
   });
 }
@@ -5432,7 +5446,7 @@ function renderHabitTemplateMobileCard(template, activeTemplateIds) {
   `;
 }
 
-function renderHabitTemplateDialog(selectedTemplateId = "low-friction-starter") {
+function renderHabitTemplateDialog(selectedTemplateId = "balanced-foundations") {
   const orderedTemplates = getOrderedHabitTemplates();
   const selectedTemplate = orderedTemplates.find((template) => template.id === selectedTemplateId) || orderedTemplates[0];
   const activeTemplateIds = getActiveHabitTemplateIds();
@@ -7043,7 +7057,7 @@ function renderChallengeCard(challenge, { showEdit = true } = {}) {
   const dateLabel = escapeHTML(formatScheduledDateLabel(scheduledDate));
   const urgency = challenge.completed ? null : getUrgencyStatus(challenge);
   const recurrence = challenge.recurrence || "none";
-  const xpValue = Number.isFinite(Number(challenge.xpValue)) ? Number(challenge.xpValue) : 0;
+  const xpValue = getChallengeXpValue(challenge);
   const actualMinutes = Number.isFinite(Number(challenge.actualMinutes)) ? Number(challenge.actualMinutes) : 0;
   const targetMinutes = Number.isFinite(Number(challenge.targetMinutes)) ? Number(challenge.targetMinutes) : 0;
   const isEditing = showEdit && editingChallengeId === challenge.id;
@@ -8791,9 +8805,9 @@ const views = {
           <label class="challenge-form-field" for="add-challenge-difficulty">
             <span>Difficulty</span>
             <select id="add-challenge-difficulty" class="difficulty-select">
-              <option value="easy">Easy · 10 XP</option>
-              <option value="medium">Medium · 20 XP</option>
-              <option value="hard">Hard · 35 XP</option>
+              ${Object.entries(DIFFICULTY_CONFIG)
+                .map(([id, config]) => `<option value="${id}">${config.label} · ${config.xpValue} XP</option>`)
+                .join("")}
             </select>
           </label>
           <label class="challenge-form-field" for="add-challenge-category">
