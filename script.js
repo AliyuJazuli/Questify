@@ -11637,7 +11637,7 @@ function getMobileSelectLabel(select) {
 function updateMobileSelectTrigger(select, trigger, label) {
   const selectedOption = select.options[select.selectedIndex];
   const valueLabel = selectedOption?.textContent.trim() || "Choose an option";
-  trigger.textContent = valueLabel;
+  if (trigger.textContent !== valueLabel) trigger.textContent = valueLabel;
   trigger.setAttribute("aria-label", `${label}: ${valueLabel}`);
   trigger.setAttribute("aria-required", String(select.required));
   trigger.setAttribute("aria-invalid", String(select.getAttribute("aria-invalid") === "true"));
