@@ -64,7 +64,7 @@ const FLOATING_WIDGETS_STORAGE_KEY = "questify_floating_widgets";
 const FLOATING_POPUP_INDEX_KEY = "questify_floating_popup_ids";
 const FLOATING_POPUP_KEY_PREFIX = "questify_floating_popup_";
 const UPDATE_REMINDER_STORAGE_KEY = "questify_update_prompt_dismissed_at";
-const UPDATE_REMINDER_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
+const UPDATE_REMINDER_INTERVAL_MS = 30 * 24 * 60 * 60 * 1000;
 const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const appWindowId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 const lockInStateChannel = "BroadcastChannel" in window
@@ -136,6 +136,7 @@ function getDefaultState() {
       remindersBackgroundEnabled: false,
       lastReminderDate: null,
       blockNotificationsDuringLockIn: false,
+      automaticLockInBreaksEnabled: true,
       allowPastHabitEdits: false,
       floatingWindowsTransparent: false,
       lastLockInDuration: 60,
@@ -367,6 +368,7 @@ function loadState() {
             ? savedState.preferences.weekStart
             : defaultState.preferences.weekStart,
           remindersBackgroundEnabled: Boolean(savedState.preferences?.remindersBackgroundEnabled),
+          automaticLockInBreaksEnabled: savedState.preferences?.automaticLockInBreaksEnabled !== false,
           allowPastHabitEdits: Boolean(savedState.preferences?.allowPastHabitEdits),
           floatingWindowsTransparent: Boolean(savedState.preferences?.floatingWindowsTransparent),
           navigationMode: ["auto", "sidebar", "bottom"].includes(savedState.preferences?.navigationMode)
@@ -685,8 +687,8 @@ function getReminderPermissionMessage() {
   }
   if (Notification.permission === "granted") {
     return state.preferences.remindersBackgroundEnabled
-      ? "Daily reminders are enabled. Background delivery depends on browser support and may not arrive at an exact time."
-      : "Questify can show a daily reminder while open. Install the app for best-effort background delivery on supported browsers.";
+      ? "System notifications are allowed. App-closed daily reminders depend on browser support and may not arrive at an exact time."
+      : "System notifications are allowed while Questify is running. App-closed daily reminders are best-effort on supported browsers.";
   }
   return "Turning this on asks your browser for permission before any reminder is sent.";
 }
@@ -956,19 +958,8 @@ function renderNotificationIcon(icon) {
 
 function renderBadgeIcon(badge) {
   const tier = ["easy", "medium", "hard"].includes(badge?.tier) ? badge.tier : "easy";
-  const badgeLabel = `${badge?.id || ""} ${badge?.name || ""}`.toLowerCase();
-  const iconRules = [
-    [/lock|focus|session/, "lock"],
-    [/streak|week|fortnight|month|year/, "calendar"],
-    [/challenge|goal|plan|quest|explorer|crusher/, "target"],
-    [/loop|recurring|repeat/, "repeat"],
-    [/habit|daily|ritual|rooted|well.?rounded|balance/, "check"],
-    [/archive|tidy|note/, "note"],
-    [/read|study|learn|book|knowledge/, "book"],
-    [/xp|level|elite|master|centurion|titan|immortal|legend|ascend/, "award"],
-  ];
-  const icon = iconRules.find(([pattern]) => pattern.test(badgeLabel))?.[1] || "award";
-  return renderAppIcon(icon, `badge-card__icon-svg badge-card__icon-svg--${tier}`);
+  const emoji = typeof badge?.icon === "string" && badge.icon.trim() ? badge.icon : "🏅";
+  return `<span class="badge-card__emoji badge-card__emoji--${tier}" aria-hidden="true">${escapeHTML(emoji)}</span>`;
 }
 
 function getCategoryConfig(category) {
@@ -1958,6 +1949,7 @@ function normalizeLockInBreakSchedule(schedule, targetMinutes) {
 }
 
 function getNextScheduledLockInBreak(challenge) {
+  if (!state.preferences.automaticLockInBreaksEnabled) return null;
   if (Array.isArray(challenge.breakSchedule)) {
     const nextBreak = challenge.breakSchedule[Number(challenge.breaksTaken) || 0];
     return nextBreak
@@ -2016,7 +2008,9 @@ function renderLockInBreakSettings(targetMinutes) {
         </span>
       </summary>
       <div class="lockin-break-settings__content">
-        ${shouldShowFirstRunGuidance()
+        ${!state.preferences.automaticLockInBreaksEnabled
+          ? `<p class="lockin-break-settings__hint">Automatic breaks are off in Settings. You can still take manual breaks.</p>`
+          : shouldShowFirstRunGuidance()
           ? `<p class="lockin-break-settings__hint">Your first break starts halfway through. Set the timing and length that work for you.</p>`
           : ""}
         <div class="lockin-break-schedule" id="lockin-break-schedule-rows">
@@ -2056,6 +2050,9 @@ function startLockIn(title, targetMinutes, difficulty = "medium", quietFocusEnab
   if (!normalizedBreakSchedule) {
     return { ok: false, error: "Set distinct break times before the session and choose a break length from 1 to 60 minutes." };
   }
+  const effectiveBreakSchedule = state.preferences.automaticLockInBreaksEnabled
+    ? normalizedBreakSchedule
+    : [];
 
   const finalDifficulty = DIFFICULTY_CONFIG[difficulty] ? difficulty : "medium";
   state.preferences.lastLockInDuration = minutes;
@@ -2077,10 +2074,10 @@ function startLockIn(title, targetMinutes, difficulty = "medium", quietFocusEnab
     startedAt: new Date().toISOString(),
     accumulatedSeconds: 0,
     isPaused: false,
-    breaksEnabled: normalizedBreakSchedule.length > 0,
-    breakSchedule: normalizedBreakSchedule,
+    breaksEnabled: effectiveBreakSchedule.length > 0,
+    breakSchedule: effectiveBreakSchedule,
     breakEveryMinutes: 25,
-    nextBreakAtSeconds: normalizedBreakSchedule[0] ? normalizedBreakSchedule[0].atMinutes * 60 : 0,
+    nextBreakAtSeconds: effectiveBreakSchedule[0] ? effectiveBreakSchedule[0].atMinutes * 60 : 0,
     breaksTaken: 0,
     isOnBreak: false,
     breakIsScheduled: false,
@@ -2142,12 +2139,19 @@ function startLockInBreak(id, scheduled = false) {
       challenge.accumulatedSeconds + (Number(challenge.breakEveryMinutes) || 25) * 60;
   }
   saveState();
+  notifyLockInLifecycle(
+    scheduledBreak
+      ? `Your ${challenge.breakDurationMinutes}-minute break has started.`
+      : `Your break has started. Focus resumes when you're ready.`,
+    `questify-lockin-break-start-${challenge.id}-${Date.parse(challenge.breakStartedAt)}`
+  );
   return true;
 }
 
 function finishLockInBreak(id) {
   const challenge = state.challenges.find((item) => item.id === id);
   if (!challenge || !isRunningLockIn(challenge) || !challenge.isOnBreak) return false;
+  const breakEventId = Date.parse(challenge.breakStartedAt || "") || Date.now();
   challenge.isOnBreak = false;
   challenge.isPaused = false;
   challenge.breakStartedAt = null;
@@ -2167,6 +2171,10 @@ function finishLockInBreak(id) {
       challenge.accumulatedSeconds + (Number(challenge.breakEveryMinutes) || 25) * 60;
   }
   saveState();
+  notifyLockInLifecycle(
+    "Your break has ended. Lock In focus has resumed.",
+    `questify-lockin-break-end-${challenge.id}-${breakEventId}`
+  );
   renderView();
   return true;
 }
@@ -2222,6 +2230,11 @@ function cancelLockIn(id) {
 
 function setBlockNotificationsDuringLockIn(enabled) {
   state.preferences.blockNotificationsDuringLockIn = Boolean(enabled);
+  saveState();
+}
+
+function setAutomaticLockInBreaksEnabled(enabled) {
+  state.preferences.automaticLockInBreaksEnabled = Boolean(enabled);
   saveState();
 }
 
@@ -2355,7 +2368,10 @@ function updateLockInTimerDisplay() {
     if (!active.notifiedAtTarget && !active.isPaused) {
       active.notifiedAtTarget = true;
       saveState();
-      addNotification(`Lock In time's up for "${active.title}" - you can keep going!`, "clock");
+      notifyLockInLifecycle(
+        `Lock In time's up for "${active.title}" - you can keep going!`,
+        `questify-lockin-target-${active.id}-${active.targetMinutes}`
+      );
       if (!areQuestifyNotificationsMuted()) triggerCompletionFeedback();
     }
   } else {
@@ -3438,8 +3454,8 @@ function triggerActionFeedback() {
 // -------------------------------------
 // Notifications: persistent log
 // -------------------------------------
-function addNotification(message, icon) {
-  if (areQuestifyNotificationsMuted()) return;
+function addNotification(message, icon, { allowDuringQuiet = false } = {}) {
+  if (areQuestifyNotificationsMuted() && !allowDuringQuiet) return;
 
   const notification = {
     id: generateId(),
@@ -3453,8 +3469,42 @@ function addNotification(message, icon) {
   state.notifications = state.notifications.slice(0, CONFIG.MAX_NOTIFICATIONS);
   saveState();
 
-  showToast(escapeHTML(message));
+  showToast(escapeHTML(message), "default", null, { allowDuringQuiet });
   renderNotifBell();
+}
+
+function notifyLockInLifecycle(message, tag) {
+  addNotification(message, "clock", { allowDuringQuiet: true });
+  void showSystemNotification("Questify · Lock In", message, tag);
+}
+
+async function showSystemNotification(title, body, tag) {
+  if (typeof Notification === "undefined" || Notification.permission !== "granted") return false;
+
+  const options = {
+    body,
+    icon: "./favicon.png",
+    badge: "./favicon-32.png",
+    tag,
+    renotify: false,
+  };
+  try {
+    const registration = await navigator.serviceWorker?.getRegistration();
+    if (registration && typeof registration.showNotification === "function") {
+      await registration.showNotification(title, options);
+      return true;
+    }
+  } catch (error) {
+    console.warn("Persistent Questify notification failed; trying the page notification API:", error);
+  }
+
+  try {
+    new Notification(title, options);
+    return true;
+  } catch (error) {
+    console.warn("Questify system notification could not be displayed:", error);
+    return false;
+  }
 }
 
 function areQuestifyNotificationsMuted() {
@@ -3643,8 +3693,8 @@ function getFilteredChallenges() {
 // -------------------------------------
 let toastTimeoutId = null;
 
-function showToast(message, tone = "default", action = null) {
-  if (areQuestifyNotificationsMuted()) return;
+function showToast(message, tone = "default", action = null, { allowDuringQuiet = false } = {}) {
+  if (areQuestifyNotificationsMuted() && !allowDuringQuiet) return;
 
   const toastEl = document.getElementById("toast");
   if (!toastEl) return;
@@ -4106,13 +4156,12 @@ function getCategoryBalanceThisWeek() {
 }
 
 // -------------------------------------
-// Daily reminder: one browser notification per day summarizing
+// Daily reminder: one system notification per day summarizing
 // due-today/overdue challenges, if the user opted in and granted
 // permission. Never fires more than once per calendar day.
 // -------------------------------------
-function checkDailyReminder() {
+async function checkDailyReminder() {
   if (!state.preferences.remindersEnabled) return;
-  if (state.preferences.remindersBackgroundEnabled) return;
   if (areQuestifyNotificationsMuted()) return;
   if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
 
@@ -4124,15 +4173,16 @@ function checkDailyReminder() {
   const total = overdueCount + dueTodayCount;
   if (total === 0) return;
 
-  try {
-    new Notification("Questify", {
-      body: `You have ${total} challenge${total === 1 ? "" : "s"} waiting today. Keep your streak going!`,
-      icon: "favicon.png",
-    });
-  } catch (err) {
-    console.warn("Notification failed:", err);
-    return;
-  }
+  const summary = [
+    overdueCount ? `${overdueCount} overdue` : "",
+    dueTodayCount ? `${dueTodayCount} due today` : "",
+  ].filter(Boolean).join(" · ");
+  const delivered = await showSystemNotification(
+    "Questify · Your challenges",
+    `You have ${summary}. Keep your streak going!`,
+    "questify-daily-reminder"
+  );
+  if (!delivered) return;
 
   state.preferences.lastReminderDate = today;
   saveState();
@@ -4164,7 +4214,7 @@ async function enableReminders() {
   }
   state.preferences.remindersEnabled = true;
   saveState();
-  if (!state.preferences.remindersBackgroundEnabled) checkDailyReminder();
+  void checkDailyReminder();
   return true;
 }
 
@@ -4459,7 +4509,11 @@ function renderDashboardHabitsCard() {
       ` : `
         <div class="dashboard-habits-card__empty">
           <span aria-hidden="true">✓</span>
-          <p><strong>Your habit list will live here.</strong><br>Set up a few daily habits to make your progress easy to check off.</p>
+          <div>
+            <p><strong>Start with one small, repeatable habit.</strong></p>
+            <p class="text-muted">Try stretching for five minutes, reading a page, or planning one task. These are examples only; nothing is added to your progress until you choose it.</p>
+            <button type="button" class="btn-secondary btn-sm" id="dashboard-starter-routines">Explore starter routines</button>
+          </div>
         </div>
       `}
     </section>
@@ -4482,6 +4536,7 @@ function renderFirstTimeWelcomeCard() {
     <section class="card welcome-card first-time-welcome" aria-labelledby="first-step-title">
       <div class="welcome-card__copy">
         <span class="welcome-card__eyebrow">YOUR FIRST SMALL WIN</span>
+        <button type="button" class="welcome-card__dismiss" data-dismiss-first-step aria-label="Dismiss first-step suggestion">×</button>
         <h3 id="first-step-title">Start with five minutes.</h3>
         <p class="text-muted">A tiny, doable step is enough to get your momentum going.</p>
         <div class="welcome-card__suggestion">
@@ -6329,15 +6384,18 @@ function renderPictureInPictureContent() {
     </section>
   ` : activeTimer && getLockInElapsedSeconds(activeTimer) >= activeTimer.targetMinutes * 60 ? `
     <section class="lockin-pip lockin-pip--finished" aria-label="Lock In focus block complete">
-      <div>
+      <div class="lockin-pip__completion-summary">
+        <span class="lockin-pip__completion-mark" aria-hidden="true">✓</span>
+        <div>
         <p class="dashboard-section__eyebrow">FOCUS BLOCK COMPLETE</p>
         <h2>${escapeHTML(activeTimer.title)}</h2>
-        <p>Keep this session going or wrap it up.</p>
+        <p>Your focus block is complete. Continue or finish when you're ready.</p>
+        </div>
       </div>
       <div class="lockin-pip__actions">
-        <button type="button" class="btn-secondary btn-sm" data-pip-complete-close="${escapeAttribute(activeTimer.id)}">Close timer</button>
-        <button type="button" class="btn-secondary btn-sm" data-pip-new-timer="${escapeAttribute(activeTimer.id)}">Start new timer</button>
-        <button type="button" class="btn btn-sm" data-pip-add-time>Continue +10 min</button>
+        <button type="button" class="btn btn-sm lockin-pip__action--primary" data-pip-add-time>Continue for 10 min</button>
+        <button type="button" class="btn-secondary btn-sm" data-pip-complete-close="${escapeAttribute(activeTimer.id)}">Finish session</button>
+        <button type="button" class="btn-secondary btn-sm lockin-pip__action--wide" data-pip-new-timer="${escapeAttribute(activeTimer.id)}">Start a new session</button>
       </div>
     </section>
   ` : activeTimer ? `
@@ -6582,11 +6640,21 @@ function resizePictureInPictureWindow() {
   if (pictureInPictureRequestedSize?.width === width &&
       pictureInPictureRequestedSize?.height === height) return;
   pictureInPictureRequestedSize = { width, height };
-  try {
-    pipWindow.resizeTo(width, height);
-  } catch (error) {
-    console.warn("The browser couldn't resize the Picture-in-Picture window:", error);
-  }
+  pipWindow.requestAnimationFrame(() => {
+    if (pipWindow.closed || pipWindow !== lockInPictureInPictureWindow) return;
+    const latestSize = getPictureInPictureWindowSize(pictureInPictureItems);
+    if (latestSize.width !== width || latestSize.height !== height) {
+      pictureInPictureRequestedSize = null;
+      resizePictureInPictureWindow();
+      return;
+    }
+    try {
+      pipWindow.resizeTo(width, height);
+    } catch (error) {
+      pictureInPictureRequestedSize = null;
+      console.warn("The browser couldn't resize the Picture-in-Picture window:", error);
+    }
+  });
 }
 
 function getPictureInPictureWindowSize(items) {
@@ -6936,7 +7004,7 @@ function renderLockInPanel() {
         <div class="lockin-focus-controls">
           <div class="lockin-focus-controls__copy">
             <strong>Mute Questify notifications</strong>
-            <span class="text-muted">Pauses in-app alerts and Questify reminders during Lock In. Other apps and system alerts are unchanged.</span>
+            <span class="text-muted">Mutes routine in-app alerts and daily reminders. Timer and break milestone alerts still appear.</span>
           </div>
           <div
             id="lockin-notifications-switch"
@@ -7031,7 +7099,7 @@ function renderLockInPanel() {
             <input id="lockin-start-quiet-input" type="checkbox" ${state.preferences.blockNotificationsDuringLockIn ? "checked" : ""}>
             <span>
               <strong>Mute Questify notifications</strong>
-              <small>Pauses in-app alerts and Questify reminders during Lock In. Other apps and system alerts are unchanged.</small>
+              <small>Mutes routine in-app alerts and daily reminders. Timer and break milestone alerts still appear.</small>
             </span>
           </label>
         </div>
@@ -7198,6 +7266,13 @@ const TOUR_STEPS = [
     selector: ".dashboard-level-chip",
     title: "See your progress build",
     body: "Challenges and habit check-ins earn XP. Your level and progress are always visible from the dashboard.",
+  },
+  {
+    view: "habits",
+    section: "Habits",
+    selector: "#habit-template-open-btn",
+    title: "Start with a habit template",
+    body: "Preview a recommended routine before building from scratch. Add the habits that fit, then customize them as you go.",
   },
   {
     view: "habits",
@@ -8511,25 +8586,49 @@ const views = {
     </section>
   `,
   login: () => `
-    <div class="login-screen">
-      <div class="login-card card">
-        <img src="logo.svg" alt="Questify logo" class="login-card__logo">
-        <h1>Build Habits. Earn Streaks.</h1>
-        <p class="text-muted">Enter your name to start your first streak today.</p>
+    <section class="login-screen" aria-labelledby="login-welcome-title">
+      <div class="login-hero">
+        <div class="login-hero__brand">
+          <img src="logo.svg" alt="" aria-hidden="true" class="login-card__logo">
+          <span>Questify</span>
+        </div>
+        <p class="dashboard-section__eyebrow">A PERSONAL HABIT TRACKER</p>
+        <h1 id="login-welcome-title">Build a routine that feels like yours.</h1>
+        <p class="login-hero__description">Track daily habits, take on challenges, earn XP, and build streaks at your pace.</p>
+        <ol class="login-hero__steps" aria-label="How Questify works">
+          <li><span>01</span><strong>Choose a habit</strong></li>
+          <li><span>02</span><strong>Earn XP</strong></li>
+          <li><span>03</span><strong>Build a streak</strong></li>
+        </ol>
+        <div class="login-hero__trust">
+          <span aria-hidden="true">🔒</span>
+          <span>No sign-up. Your progress stays in this browser.</span>
+        </div>
+        <a class="login-hero__about" href="about.html" target="_blank" rel="noopener">What is Questify? <span aria-hidden="true">↗</span></a>
+      </div>
+      <section class="login-card card" aria-labelledby="login-form-title">
+        <p class="dashboard-section__eyebrow">MAKE THIS SPACE YOURS</p>
+        <h2 id="login-form-title">Start with your name</h2>
+        <p class="text-muted">We’ll use it to personalize your Questify space. You can change it later in Profile.</p>
         <form id="login-form" class="login-form" novalidate>
-          <label for="login-name-input" class="sr-only">Your name</label>
+          <label for="login-name-input">Your display name</label>
           <input
             type="text"
             id="login-name-input"
-            placeholder="Your name"
-            autocomplete="off"
+            placeholder="Enter a display name"
+            maxlength="${VALIDATION_RULES.userName.maxLength}"
+            autocomplete="nickname"
             aria-required="true"
+            aria-invalid="false"
+            aria-describedby="login-name-hint login-error"
+            required
           />
-          <p class="error-text" id="login-error"></p>
+          <p class="login-form__hint text-muted" id="login-name-hint">Up to ${VALIDATION_RULES.userName.maxLength} characters. No sign-up or account required.</p>
+          <p class="error-text" id="login-error" role="alert" aria-live="polite" aria-atomic="true"></p>
           <button type="submit" class="btn">Start My Streak</button>
         </form>
-      </div>
-    </div>
+      </section>
+    </section>
   `,
   notes: () => renderStickyNotesPage(),
   lockin: () => `
@@ -8563,9 +8662,9 @@ const views = {
       </div>
     </section>
 
-    ${renderDashboardHabitsCard()}
-
     ${renderFirstTimeWelcomeCard()}
+
+    ${renderDashboardHabitsCard()}
 
     ${renderResumeLockInBanner()}
 
@@ -8626,7 +8725,7 @@ const views = {
       `;
     })()}
 
-    <button type="button" class="dashboard-challenge-fab" id="dashboard-challenge-fab" aria-label="Add a challenge. Drag to reposition." title="Add challenge · drag to reposition" aria-haspopup="dialog" aria-controls="dashboard-quick-add-dialog">
+    <button type="button" class="dashboard-challenge-fab" id="dashboard-challenge-fab" aria-label="Add a challenge" title="Add challenge · drag to reposition" aria-haspopup="dialog" aria-controls="dashboard-quick-add-dialog">
       <span class="dashboard-challenge-fab__icon" aria-hidden="true">+</span>
       <span class="dashboard-challenge-fab__grip" aria-hidden="true"></span>
       <span class="dashboard-challenge-fab__label" aria-hidden="true">New challenge</span>
@@ -8635,7 +8734,7 @@ const views = {
       <form id="quick-add-form" class="quick-add-form" novalidate>
         <div class="quick-add-form__heading">
           <div class="quick-add-form__hero">
-            <span class="quick-add-form__hero-icon" aria-hidden="true">✦</span>
+            <img class="quick-add-form__hero-icon" src="logo.svg" alt="" aria-hidden="true" width="44" height="44">
             <div>
               <p class="quick-add-form__eyebrow">QUICK QUEST</p>
               <h2 class="quick-add-form__label" id="quick-add-title">Make a small win happen</h2>
@@ -9101,7 +9200,7 @@ const views = {
         <h3 id="appearance-preferences-title">Appearance</h3>
         <p class="text-muted">Choose the typeface and text size that feel comfortable.</p>
       </div>
-      <div class="settings-row">
+      <div class="settings-row settings-row--select">
         <div>
           <label for="font-family-choice">Font family</label>
           <div class="text-muted">Choose a typeface for Questify.</div>
@@ -9113,7 +9212,7 @@ const views = {
           <option value="serif" ${state.preferences.fontFamily === "serif" ? "selected" : ""}>Serif</option>
         </select>
       </div>
-      <div class="settings-row">
+      <div class="settings-row settings-row--select">
         <div>
           <label for="text-size-choice">Text size</label>
           <div class="text-muted">Adjust text size across the app.</div>
@@ -9131,7 +9230,7 @@ const views = {
         <h3 id="calendar-checkin-preferences-title">Calendar &amp; check-ins</h3>
         <p class="text-muted">Set your week layout and past check-in access.</p>
       </div>
-      <div class="settings-row">
+      <div class="settings-row settings-row--select">
         <div>
           <label for="week-start-choice">Week starts on</label>
           <div class="text-muted">Used in calendars and weekly summaries.</div>
@@ -9207,7 +9306,7 @@ const views = {
     <section class="settings-section card" aria-labelledby="settings-feedback-title">
       <div class="settings-card-heading">
         <h3 id="settings-feedback-title">Notifications &amp; feedback</h3>
-        <p class="text-muted">Choose what Questify can send and how it responds.</p>
+        <p class="text-muted">When browser permission is allowed, timer and break alerts can appear as system notifications while Questify is running, even if another app is in front. Timer alerts after Questify is fully closed need a push server, which is not configured.</p>
       </div>
       <div class="settings-row">
         <div>
@@ -9243,11 +9342,11 @@ const views = {
       </div>
       <div class="settings-row">
         <div>
-          <div>Daily reminders, including outside the app</div>
+          <div>Daily challenge reminders</div>
           <div class="text-muted">${getReminderPermissionMessage()}</div>
           <div class="text-muted">${state.preferences.remindersBackgroundEnabled
-            ? "Outside-app delivery is enabled where the browser supports it. The browser controls when background reminders arrive."
-            : "When enabled, reminders appear while Questify is open. Install Questify for best-effort delivery while it is closed on supported browsers."}</div>
+            ? "Background daily reminders are best-effort and controlled by the browser. Lock In timer alerts require Questify to remain open."
+            : "Daily reminders appear when Questify opens. Lock In timer alerts require Questify to remain open."}</div>
         </div>
         <div
           id="reminders-switch"
@@ -9262,8 +9361,24 @@ const views = {
       </div>
       <div class="settings-row">
         <div>
+          <div>Automatic Lock In breaks</div>
+          <div class="text-muted">On by default. Scheduled breaks start automatically; turning this off also skips scheduled breaks in active sessions. Manual breaks remain available.</div>
+        </div>
+        <div
+          id="automatic-lockin-breaks-switch"
+          class="theme-switch ${state.preferences.automaticLockInBreaksEnabled ? "is-on" : ""}"
+          role="switch"
+          aria-checked="${state.preferences.automaticLockInBreaksEnabled}"
+          aria-label="Enable automatic Lock In breaks"
+          tabindex="0"
+        >
+          <div class="theme-switch__knob"></div>
+        </div>
+      </div>
+      <div class="settings-row">
+        <div>
           <div>Mute Questify notifications</div>
-          <div class="text-muted">Pauses in-app alerts and Questify reminders during Lock In. Other apps and system alerts are unchanged.</div>
+          <div class="text-muted">Mutes routine in-app alerts and daily reminders. Timer and break milestone alerts still appear.</div>
         </div>
         <div
           id="block-notifications-switch"
@@ -9499,6 +9614,7 @@ function getDashboardFabBounds(fab) {
 }
 
 function applyDashboardFabPosition(fab) {
+  fab.title = "Add challenge · drag to reposition";
   if (!dashboardFabPosition) return;
   const bounds = getDashboardFabBounds(fab);
   const left = bounds.minLeft + dashboardFabPosition.x * (bounds.maxLeft - bounds.minLeft);
@@ -9615,7 +9731,6 @@ function attachDashboardHandlers() {
   // First-time user: Add First Challenge button
   const firstChallengeBtn = document.getElementById("first-challenge-btn");
   if (firstChallengeBtn) {
-    dismissFirstStepWelcome();
     firstChallengeBtn.addEventListener("click", () => {
       const added = addChallenge("Read for 5 minutes", "easy", getTodayDateString(), "learning");
       if (!added) {
@@ -9635,6 +9750,15 @@ function attachDashboardHandlers() {
       navigateTo("challenges");
     });
   }
+
+  document.querySelector("[data-dismiss-first-step]")?.addEventListener("click", () => {
+    dismissFirstStepWelcome();
+    renderView();
+  });
+
+  document.getElementById("dashboard-starter-routines")?.addEventListener("click", () => {
+    navigateTo("habits");
+  });
 
   const quickAddDialog = document.getElementById("dashboard-quick-add-dialog");
   const challengeFab = document.getElementById("dashboard-challenge-fab");
@@ -10981,120 +11105,6 @@ async function updateApp(button) {
   }
 }
 
-function initPullToRefresh() {
-  const indicator = document.getElementById("pull-refresh-indicator");
-  const label = document.getElementById("pull-refresh-label");
-  if (!indicator || !label) return;
-
-  const ring = indicator.querySelector(".pull-refresh-indicator__ring");
-  const refreshThreshold = 52;
-  const ringCircumference = 182;
-  let startY = null;
-  let pullDistance = 0;
-  let isRefreshing = false;
-
-  const canStartPull = (target) => (
-    !isRefreshing &&
-    window.scrollY <= 1 &&
-    !target.closest("button, a, input, textarea, select, [contenteditable='true']")
-  );
-
-  const updateIndicator = (distance) => {
-    pullDistance = Math.min(88, Math.max(0, (distance - 4) * 0.72));
-    indicator.style.setProperty("--indicator-offset", `${Math.min(32, pullDistance * 0.5)}px`);
-    document.body.style.setProperty("--refresh-content-shift", `${pullDistance * 0.72}px`);
-    document.body.classList.add("is-pulling-to-refresh");
-    ring?.style.setProperty(
-      "stroke-dasharray",
-      `${ringCircumference * Math.min(1, pullDistance / refreshThreshold)} ${ringCircumference}`
-    );
-    indicator.style.setProperty("--pull-distance", `${pullDistance}px`);
-    indicator.classList.add("is-pulling");
-    indicator.classList.toggle("is-ready", pullDistance >= refreshThreshold);
-    indicator.setAttribute("aria-hidden", "false");
-    label.textContent = pullDistance >= refreshThreshold ? "Release to refresh" : "Pull to refresh";
-  };
-
-  const resetIndicator = () => {
-    indicator.classList.remove("is-pulling", "is-ready", "is-refreshing");
-    indicator.style.removeProperty("--pull-distance");
-    indicator.style.removeProperty("--indicator-offset");
-    document.body.classList.remove("is-pulling-to-refresh");
-    document.body.style.removeProperty("--refresh-content-shift");
-    ring?.style.setProperty("stroke-dasharray", `0 ${ringCircumference}`);
-    indicator.setAttribute("aria-hidden", "true");
-    label.textContent = "Pull to refresh";
-    startY = null;
-    pullDistance = 0;
-  };
-
-  const refresh = async () => {
-    isRefreshing = true;
-    indicator.classList.remove("is-pulling", "is-ready");
-    indicator.classList.add("is-refreshing");
-    indicator.style.setProperty("--pull-distance", "76px");
-    indicator.style.setProperty("--indicator-offset", "32px");
-    ring?.style.setProperty("stroke-dasharray", "52 130");
-    label.textContent = "Refreshing…";
-    indicator.setAttribute("aria-hidden", "false");
-
-    try {
-      if (navigator.onLine && "serviceWorker" in navigator) {
-        const registration = await navigator.serviceWorker.getRegistration();
-        if (registration) {
-          await registration.update();
-          if (registration.waiting) {
-            showToast("A Questify update is ready. Review it in Settings when you’re ready.");
-          }
-        }
-      }
-      window.location.reload();
-    } catch (error) {
-      console.error("Failed to refresh Questify:", error);
-      showToast(escapeHTML(error.message || "Questify couldn't refresh."));
-      isRefreshing = false;
-      resetIndicator();
-    }
-  };
-
-  document.addEventListener("touchstart", (event) => {
-    if (event.touches.length !== 1) {
-      resetIndicator();
-      return;
-    }
-    if (!canStartPull(event.target)) return;
-    startY = event.touches[0].clientY;
-  }, { passive: true });
-
-  document.addEventListener("touchmove", (event) => {
-    if (startY === null) return;
-    if (event.touches.length !== 1) {
-      resetIndicator();
-      return;
-    }
-    const distance = event.touches[0].clientY - startY;
-    if (distance <= 5 || window.scrollY > 0) return;
-    if (event.cancelable) event.preventDefault();
-    updateIndicator(distance);
-  }, { passive: false });
-
-  document.addEventListener("touchend", (event) => {
-    if (startY === null) return;
-    if (event.touches.length > 0) {
-      resetIndicator();
-      return;
-    }
-    const shouldRefresh = pullDistance >= refreshThreshold;
-    if (shouldRefresh) {
-      refresh();
-    } else {
-      resetIndicator();
-    }
-  }, { passive: true });
-
-  document.addEventListener("touchcancel", resetIndicator, { passive: true });
-}
-
 // -------------------------------------
 // Wire up the settings view after it's rendered
 // -------------------------------------
@@ -11385,6 +11395,21 @@ function attachSettingsHandlers() {
     });
   }
 
+  const automaticBreaksSwitch = document.getElementById("automatic-lockin-breaks-switch");
+  if (automaticBreaksSwitch) {
+    const toggleAutomaticBreaks = () => {
+      setAutomaticLockInBreaksEnabled(!state.preferences.automaticLockInBreaksEnabled);
+      renderView();
+    };
+    automaticBreaksSwitch.addEventListener("click", toggleAutomaticBreaks);
+    automaticBreaksSwitch.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        toggleAutomaticBreaks();
+      }
+    });
+  }
+
   const blockNotificationsSwitch = document.getElementById("block-notifications-switch");
   if (blockNotificationsSwitch) {
     const toggleBlockNotifications = () => {
@@ -11495,11 +11520,25 @@ function attachLoginFormHandler() {
   const form = document.getElementById("login-form");
   if (!form) return;
 
+  const input = document.getElementById("login-name-input");
+  const errorEl = document.getElementById("login-error");
+  if (!input || !errorEl) return;
+
+  input.addEventListener("input", () => {
+    if (input.getAttribute("aria-invalid") !== "true") return;
+    const result = validateText(input.value, {
+      ...VALIDATION_RULES.userName,
+      fieldName: "Name",
+    });
+    if (result.isValid) {
+      errorEl.textContent = "";
+      input.setAttribute("aria-invalid", "false");
+      input.classList.remove("input-error");
+    }
+  });
+
   form.addEventListener("submit", (e) => {
     e.preventDefault();
-    const input = document.getElementById("login-name-input");
-    const errorEl = document.getElementById("login-error");
-
     const result = validateText(input.value, {
       ...VALIDATION_RULES.userName,
       fieldName: "Name",
@@ -11507,11 +11546,14 @@ function attachLoginFormHandler() {
 
     if (!result.isValid) {
       errorEl.textContent = result.errorMessage;
+      input.setAttribute("aria-invalid", "true");
       input.classList.add("input-error");
+      input.focus();
       return;
     }
 
     errorEl.textContent = "";
+    input.setAttribute("aria-invalid", "false");
     input.classList.remove("input-error");
     completeOnboarding(result.value);
     initNotifBell();
@@ -12442,7 +12484,6 @@ function renderErrorBoundary(error) {
 }
 
 try {
-  initPullToRefresh();
   init();
 } catch (error) {
   renderErrorBoundary(error);
