@@ -5,7 +5,7 @@
     aurora: "#eaf3fa",
     forest: "#f3f1e5",
     lavender: "#1d1830",
-    midnight: "#101820",
+    midnight: "#0d141b",
   };
 
   function syncLegalTheme() {

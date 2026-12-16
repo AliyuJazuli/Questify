@@ -97,7 +97,7 @@ const CONFIG = {
 const LEGACY_HABIT_XP_REWARD = 5;
 
 const APP_THEMES = [
-  { id: "midnight", name: "Midnight", description: "Liquid glass in warm ink and quiet amber", color: "#101820", swatches: ["#101820", "#fbbf24", "#9a6f18"] },
+  { id: "midnight", name: "Midnight", description: "Quiet charcoal with cool slate accents", color: "#0d141b", swatches: ["#0d141b", "#92b0c5", "#526e83"] },
   { id: "sunset", name: "Sunset", description: "Rounded, warm and playful", color: "#fff1e6", swatches: ["#fff1e6", "#fb8b68", "#a94e37"] },
   { id: "ocean", name: "Ocean", description: "Crisp coastal glass", color: "#071b2c", swatches: ["#071b2c", "#38bdf8", "#0f6b8f"] },
   { id: "aurora", name: "Aurora", description: "Liquid glass in cool sky and sea-glass tones", color: "#eaf3fa", swatches: ["#eaf3fa", "#62c2da", "#286b9b"] },

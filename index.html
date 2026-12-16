@@ -3,12 +3,12 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="theme-color" content="#101820">
+  <meta name="theme-color" content="#0d141b">
   <style>
     html.app-is-loading,
     html.app-is-loading body {
       min-height: 100%;
-      background: var(--app-startup-background, #101820);
+      background: var(--app-startup-background, #0d141b);
     }
 
     html.app-is-loading body > #app {
@@ -22,8 +22,8 @@
       display: grid;
       place-items: center;
       padding: 1.25rem;
-      color: var(--app-startup-foreground, #f3f4f6);
-      background: var(--app-startup-background, #101820);
+      color: var(--app-startup-foreground, #edf1f5);
+      background: var(--app-startup-background, #0d141b);
       font: 16px/1.5 system-ui, sans-serif;
     }
   </style>
@@ -37,7 +37,7 @@
         ? "aurora"
         : savedTheme;
       const startupThemes = {
-        midnight: { background: "#101820", foreground: "#f3f4f6" },
+        midnight: { background: "#0d141b", foreground: "#edf1f5" },
         ocean: { background: "#071b2c", foreground: "#edf8ff" },
         aurora: { background: "#eaf3fa", foreground: "#203544" },
         forest: { background: "#f3f1e5", foreground: "#303a28" },
