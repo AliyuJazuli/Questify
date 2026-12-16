@@ -8,7 +8,7 @@
     html.app-is-loading,
     html.app-is-loading body {
       min-height: 100%;
-      background: #101820;
+      background: var(--app-startup-background, #101820);
     }
 
     html.app-is-loading body > #app {
@@ -22,8 +22,8 @@
       display: grid;
       place-items: center;
       padding: 1.25rem;
-      color: #f3f4f6;
-      background: #101820;
+      color: var(--app-startup-foreground, #f3f4f6);
+      background: var(--app-startup-background, #101820);
       font: 16px/1.5 system-ui, sans-serif;
     }
   </style>
@@ -36,22 +36,29 @@
         : savedTheme === "light"
         ? "aurora"
         : savedTheme;
-      if (["sunset", "ocean", "aurora", "forest", "lavender", "midnight"].includes(theme)) {
-        document.documentElement.dataset.theme = theme;
-        document.querySelector('meta[name="theme-color"]').content =
-          theme === "sunset" ? "#fff1e6"
-            : theme === "ocean" ? "#071b2c"
-            : theme === "aurora" ? "#eaf3fa"
-            : theme === "forest" ? "#f3f1e5"
-            : theme === "lavender" ? "#1d1830"
-            : "#101820";
-      }
+      const startupThemes = {
+        midnight: { background: "#101820", foreground: "#f3f4f6" },
+        ocean: { background: "#071b2c", foreground: "#edf8ff" },
+        aurora: { background: "#eaf3fa", foreground: "#203544" },
+        forest: { background: "#f3f1e5", foreground: "#303a28" },
+        sunset: { background: "#fff1e6", foreground: "#482d27" },
+        lavender: { background: "#1d1830", foreground: "#f5efff" },
+      };
+      const selectedTheme = Object.prototype.hasOwnProperty.call(startupThemes, theme)
+        ? theme
+        : "midnight";
+      const startupColors = startupThemes[selectedTheme];
+      document.documentElement.dataset.theme = selectedTheme;
+      document.documentElement.style.setProperty("--app-startup-background", startupColors.background);
+      document.documentElement.style.setProperty("--app-startup-foreground", startupColors.foreground);
+      const themeColorMeta = document.querySelector('meta[name="theme-color"]');
+      if (themeColorMeta) themeColorMeta.content = startupColors.background;
     } catch (error) {
       console.error("Could not preload the saved Questify theme:", error);
     }
   </script>
   <title>Questify — Free Gamified Habit Tracker</title>
-  <meta name="description" content="Track habits with Questify, a free offline-first habit tracker. Build streaks, earn XP, take on challenges, and optionally sync progress by QR code.">
+  <meta name="description" content="A free habit tracker for daily routines, challenges, streaks, XP, focus sessions, and calendar progress. Works offline and syncs selected progress between your devices.">
   <meta name="author" content="Aliyu Muhammad Jazuli">
   <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
   <meta name="google-site-verification" content="KygdRzP9SjeJACyAkETodHC9Zl6L5okWZuWyTA2SWU0">
@@ -71,7 +78,7 @@
   <meta property="og:image:type" content="image/png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="Questify — a gamified habit and challenge tracker with sticky notes.">
+  <meta property="og:image:alt" content="Questify — a gamified habit tracker with daily challenges, focus tools, and progress insights.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Questify — Free Gamified Habit Tracker">
   <meta name="twitter:description" content="Build habits, track streaks, and earn XP with Questify. Pair your devices by QR code to sync selected progress directly between browsers.">
@@ -84,10 +91,7 @@
 
   <!-- PWA / Add to Home Screen support -->
   <link rel="manifest" href="manifest.json">
-  <link rel="icon" type="image/x-icon" href="favicon.ico" sizes="32x32 64x64">
-  <link rel="icon" type="image/svg+xml" href="logo.svg">
-  <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
-  <link rel="icon" type="image/png" sizes="64x64" href="favicon.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -98,7 +102,8 @@
       "@type": "WebApplication",
       "name": "Questify",
       "url": "https://questify-hydev.netlify.app/",
-      "description": "Track habits with Questify, a free offline-first habit tracker. Build streaks, earn XP, take on challenges, and optionally sync progress by QR code.",
+      "description": "A free habit tracker for daily routines, challenges, streaks, XP, focus sessions, and calendar progress. Works offline and syncs selected progress between your devices.",
+      "image": "https://questify-hydev.netlify.app/social-preview.png",
       "author": {
         "@type": "Person",
         "name": "Aliyu Muhammad Jazuli"
@@ -133,6 +138,11 @@
 <body>
 
   <a href="#main-content" class="skip-link">Skip to main content</a>
+
+  <div class="pull-refresh-indicator" id="pull-refresh-indicator" role="status" aria-live="polite" aria-hidden="true">
+    <span class="pull-refresh-indicator__ring" aria-hidden="true"></span>
+    <span class="pull-refresh-indicator__label">Pull to refresh</span>
+  </div>
 
   <div class="startup-screen" role="status" aria-live="polite">
     <div class="startup-screen__content">
@@ -245,9 +255,9 @@
           </div>
         </div>
         <nav class="app-footer__links" aria-label="Questify information">
-          <a href="about.html">About Questify</a>
-          <a href="privacy.html">Privacy</a>
-          <a href="terms.html">Terms</a>
+          <a href="/about.html">About Questify</a>
+          <a href="/privacy.html">Privacy</a>
+          <a href="/terms.html">Terms</a>
         </nav>
         <p class="app-footer__text">&copy; 2026 HyDev. All rights reserved.</p>
       </div>

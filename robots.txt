@@ -1,5 +1,11 @@
-# Public pages and app assets are available for crawling.
+# Public pages are open to search engines and AI search crawlers.
 User-agent: *
 Allow: /
 
+# Explicitly allow search-result discovery by ChatGPT.
+User-agent: OAI-SearchBot
+Allow: /
+
 Sitemap: https://questify-hydev.netlify.app/sitemap.xml
+
+# Concise product context for AI assistants: https://questify-hydev.netlify.app/llms.txt

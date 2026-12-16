@@ -18,3 +18,9 @@ Questify helps people build routines with habit check-ins, streaks, XP, levels, 
 - Optional device sync pairs browsers with a 10-minute QR code; selected progress transfers peer-to-peer, and reconnection retries while both browsers are open. Offline changes stay on their original device until peers reconnect.
 - The installable web app can work offline after its application files are cached.
 - Product features and availability may change; consult the app and linked policy pages for current details.
+
+## Discovery
+
+- [XML sitemap](https://questify-hydev.netlify.app/sitemap.xml): canonical public pages for search engines.
+- [Crawler policy](https://questify-hydev.netlify.app/robots.txt): public pages are available to search and AI search crawlers.
+- The app's sections share the root URL; About, Privacy, and Terms are the other public HTML pages.

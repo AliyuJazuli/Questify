@@ -937,6 +937,14 @@
     reconnectTimeout = null;
     stopScanner();
     stopInviteExpiryTimer();
+    for (const connection of connections.values()) {
+      if (connection._questifyOpenTimeout) clearTimeout(connection._questifyOpenTimeout);
+      connection._questifyOpenTimeout = null;
+    }
+    connections.clear();
+    chunkBuffers.clear();
+    inviteConnection = null;
+    pendingRequest = null;
     if (ownerHeartbeat) clearInterval(ownerHeartbeat);
     ownerHeartbeat = null;
     if (ownsSyncTab && readOwner()?.tabId === TAB_ID) {
@@ -973,9 +981,12 @@
   }
 
   function connectToKnownDevices() {
-    if (!peer?.open || peer.destroyed) return;
+    if (!peer?.open || peer.disconnected || peer.destroyed) return;
     for (const device of metadata.pairedDevices) {
-      if (device.peerId === metadata.deviceId || connections.has(device.deviceId)) continue;
+      if (device.peerId === metadata.deviceId) continue;
+      const existingConnection = connections.get(device.deviceId);
+      if (existingConnection?.open || existingConnection?._questifyOpenTimeout) continue;
+      if (existingConnection) connections.delete(device.deviceId);
       const connection = peer.connect(device.peerId, { reliable: true });
       setupConnection(connection, device);
     }
@@ -1010,6 +1021,15 @@
     reconnectTimeout = setTimeout(() => {
       reconnectTimeout = null;
       if (!connectionRequested) return;
+      if (peer && !peer.destroyed && peer.disconnected) {
+        try {
+          peer.reconnect();
+        } catch (error) {
+          console.error("Could not reconnect to the PeerJS signaling service:", error);
+        }
+        scheduleReconnect(15000);
+        return;
+      }
       if (peer?.open) {
         reconnectAttempt = 0;
         connectToKnownDevices();
@@ -1017,15 +1037,10 @@
         return;
       }
       if (peer && !peer.destroyed) {
-        if (peer.disconnected) {
-          try {
-            peer.reconnect();
-          } catch (error) {
-            console.error("Could not reconnect to the PeerJS signaling service:", error);
-          }
-        }
-        scheduleReconnect();
-        return;
+        const failedPeer = peer;
+        peer = null;
+        peerReady = null;
+        failedPeer.destroy();
       }
       peerReady = null;
       startPeer().then(() => {
@@ -1071,11 +1086,12 @@
   function startPeer() {
     ensureMetadata();
     connectionRequested = true;
-    if (peer?.open) return Promise.resolve(peer);
+    if (peer?.open && !peer.disconnected) return Promise.resolve(peer);
     if (peer && !peer.destroyed) {
       if (peer.disconnected) {
         try {
           peer.reconnect();
+          scheduleReconnect(15000);
         } catch (error) {
           console.error("Could not reconnect to the PeerJS signaling service:", error);
           scheduleReconnect();
@@ -1114,12 +1130,14 @@
         if (peer !== createdPeer) return;
         peerReady = null;
         setStatus("reconnecting", "Signaling connection lost. Questify is reconnecting automatically…");
+        if (reconnectTimeout) clearTimeout(reconnectTimeout);
+        reconnectTimeout = null;
         try {
           createdPeer.reconnect();
         } catch (error) {
           console.error("Could not reconnect to the PeerJS signaling service:", error);
         }
-        scheduleReconnect();
+        scheduleReconnect(15000);
       });
       createdPeer.on("error", (error) => {
         if (peer !== createdPeer) return;
@@ -1150,6 +1168,39 @@
       throw error;
     });
     return peerReady;
+  }
+
+  function resumeDeviceSync() {
+    if (!hooks) return;
+    ensureMetadata();
+    if (!metadata.pairedDevices.length && !inviteTokenFromUrl && !pendingInvite) return;
+    if (reconnectTimeout) {
+      clearTimeout(reconnectTimeout);
+      reconnectTimeout = null;
+    }
+
+    connectionRequested = true;
+    startInviteExpiryTimer();
+    if (peer?.open && !peer.disconnected) {
+      connectToKnownDevices();
+      if (inviteTokenFromUrl && !inviteConnection) startInviteConnection();
+      return;
+    }
+
+    startPeer().then(() => {
+      connectToKnownDevices();
+      if (inviteTokenFromUrl && !inviteConnection) startInviteConnection();
+    }).catch((error) => {
+      console.error("Could not resume device sync automatically:", error);
+    });
+  }
+
+  function handlePageShow(event) {
+    if (event.persisted) resumeDeviceSync();
+  }
+
+  function handleVisibilityChange() {
+    if (!document.hidden) resumeDeviceSync();
   }
 
   function startInviteConnection() {
@@ -1444,7 +1495,6 @@
         console.error("Could not start device sync:", error);
       });
     }
-    window.addEventListener("pagehide", releaseSyncTab);
   }
 
   function shouldOpenSyncPage() {
@@ -1587,7 +1637,7 @@
     if (reconnectTimeout) clearTimeout(reconnectTimeout);
     reconnectTimeout = null;
 
-    if (peer?.open) {
+    if (peer?.open && !peer.disconnected) {
       const connectedCount = [...connections.values()].filter((connection) => connection.open && connection._questifyPaired).length;
       connectToKnownDevices();
       if (inviteTokenFromUrl && !inviteConnection) startInviteConnection();
@@ -1908,4 +1958,9 @@
     forgetDevice,
     stopScanner,
   };
+
+  window.addEventListener("pagehide", releaseSyncTab);
+  window.addEventListener("pageshow", handlePageShow);
+  window.addEventListener("online", resumeDeviceSync);
+  document.addEventListener("visibilitychange", handleVisibilityChange);
 })();

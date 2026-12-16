@@ -89,6 +89,7 @@ const CONFIG = {
   MAX_NOTIFICATIONS: 20,
   XP_PER_LEVEL_MULTIPLIER: 100,
   DEFAULT_DAILY_GOAL: 3,
+  PULL_REFRESH_THRESHOLD_PX: 84,
   HABIT_XP_REWARDS: Object.freeze({ easy: 5, medium: 10, hard: 15 }),
 };
 
@@ -9638,7 +9639,7 @@ function attachChallengeListDelegation(listElId) {
 }
 
 function getDashboardFabBounds(fab) {
-  const margin = 12;
+  const margin = 16;
   const width = fab.offsetWidth;
   const height = fab.offsetHeight;
   const minLeft = margin;
@@ -9657,10 +9658,10 @@ function getDashboardFabBounds(fab) {
 
 function applyDashboardFabPosition(fab) {
   fab.title = "Add challenge · drag to reposition";
-  if (!dashboardFabPosition) return;
   const bounds = getDashboardFabBounds(fab);
-  const left = bounds.minLeft + dashboardFabPosition.x * (bounds.maxLeft - bounds.minLeft);
-  const top = bounds.minTop + dashboardFabPosition.y * (bounds.maxTop - bounds.minTop);
+  const position = dashboardFabPosition || { x: 1, y: 1 };
+  const left = bounds.minLeft + position.x * (bounds.maxLeft - bounds.minLeft);
+  const top = bounds.minTop + position.y * (bounds.maxTop - bounds.minTop);
   fab.style.left = `${left}px`;
   fab.style.top = `${top}px`;
   fab.style.right = "auto";
@@ -9669,7 +9670,10 @@ function applyDashboardFabPosition(fab) {
 
 window.addEventListener("resize", () => {
   const fab = document.getElementById("dashboard-challenge-fab");
-  if (fab) applyDashboardFabPosition(fab);
+  if (!fab) return;
+  requestAnimationFrame(() => {
+    if (fab.isConnected) applyDashboardFabPosition(fab);
+  });
 });
 
 function attachDashboardFabHandlers(fab, dialog) {
@@ -10962,6 +10966,107 @@ function maybeShowAvailableAppUpdate(registration, isNewDeployment = false) {
   if (!isNewDeployment && lastDismissedAt &&
       Date.now() - lastDismissedAt < UPDATE_REMINDER_INTERVAL_MS) return;
   showAppUpdatePrompt(registration, null);
+}
+
+function initPullToRefresh() {
+  const indicator = document.getElementById("pull-refresh-indicator");
+  const label = indicator?.querySelector(".pull-refresh-indicator__label");
+  if (!indicator || !label || !mainEl) return;
+
+  let gesture = null;
+  const ignoredTargets = [
+    "a",
+    "button",
+    "input",
+    "textarea",
+    "select",
+    "[contenteditable='true']",
+    "[role='dialog']",
+    "[data-pull-refresh-ignore]",
+  ].join(",");
+
+  const resetIndicator = () => {
+    gesture = null;
+    indicator.classList.remove("is-visible", "is-ready", "is-refreshing");
+    indicator.style.setProperty("--pull-progress", "0%");
+    indicator.setAttribute("aria-hidden", "true");
+    label.textContent = "Pull to refresh";
+  };
+
+  const hasScrollableAncestor = (target) => {
+    for (let element = target; element && element !== mainEl; element = element.parentElement) {
+      const style = getComputedStyle(element);
+      if (/(auto|scroll)/.test(style.overflowY) && element.scrollHeight > element.clientHeight) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const isAtTop = () => window.scrollY <= 0 && mainEl.scrollTop <= 0;
+
+  document.addEventListener("touchstart", (event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    if (event.touches.length !== 1 || !isAtTop() ||
+        !target || !mainEl.contains(target) ||
+        target.closest(ignoredTargets) || hasScrollableAncestor(target)) {
+      gesture = null;
+      return;
+    }
+
+    const touch = event.touches[0];
+    gesture = {
+      startX: touch.clientX,
+      startY: touch.clientY,
+      ready: false,
+    };
+  }, { passive: true });
+
+  document.addEventListener("touchmove", (event) => {
+    if (!gesture) return;
+    if (event.touches.length !== 1) {
+      resetIndicator();
+      return;
+    }
+    const touch = event.touches[0];
+    const deltaX = touch.clientX - gesture.startX;
+    const deltaY = touch.clientY - gesture.startY;
+    if (!isAtTop() || deltaY <= 0 || Math.abs(deltaX) > Math.abs(deltaY)) {
+      resetIndicator();
+      return;
+    }
+    event.preventDefault();
+    if (deltaY < 8) return;
+
+    const progress = Math.min(deltaY / CONFIG.PULL_REFRESH_THRESHOLD_PX, 1);
+    gesture.ready = progress >= 1;
+    indicator.style.setProperty("--pull-progress", `${progress * 100}%`);
+    indicator.classList.add("is-visible");
+    indicator.classList.toggle("is-ready", gesture.ready);
+    indicator.setAttribute("aria-hidden", "false");
+    label.textContent = gesture.ready ? "Release to refresh" : "Pull to refresh";
+  }, { passive: false });
+
+  document.addEventListener("touchend", (event) => {
+    if (!gesture) return;
+    if (event.touches.length > 0) {
+      resetIndicator();
+      return;
+    }
+    const shouldRefresh = gesture.ready;
+    gesture = null;
+    if (!shouldRefresh) {
+      resetIndicator();
+      return;
+    }
+
+    indicator.classList.add("is-visible", "is-refreshing");
+    indicator.classList.remove("is-ready");
+    indicator.setAttribute("aria-hidden", "false");
+    label.textContent = "Refreshing…";
+    window.setTimeout(() => window.location.reload(), 180);
+  }, { passive: true });
+
+  document.addEventListener("touchcancel", resetIndicator, { passive: true });
 }
 
 async function checkForAvailableAppUpdate(registration) {
@@ -12459,6 +12564,7 @@ window.addEventListener("popstate", (event) => {
 // Initial load
 // -------------------------------------
 function init() {
+  initPullToRefresh();
   initServiceWorkerUpdateNotifications();
   loadState();
   initCustomTooltips();
