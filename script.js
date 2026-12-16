@@ -50,7 +50,7 @@ function syncAppFloatingWidgetNote() {
 // State: single source of truth
 // -------------------------------------
 const STORAGE_KEY = "questify_state";
-const LEGAL_POLICY_VERSION = "1.2";
+const LEGAL_POLICY_VERSION = "1.3";
 const initialUrlParams = new URLSearchParams(window.location.search);
 const isLockInFocusWindow = initialUrlParams.get("focus") === "lockin";
 const stickyNoteWindowId = initialUrlParams.get("note");
@@ -96,12 +96,12 @@ const CONFIG = {
 const LEGACY_HABIT_XP_REWARD = 5;
 
 const APP_THEMES = [
+  { id: "midnight", name: "Midnight", description: "Liquid glass in warm ink and quiet amber", color: "#101820", swatches: ["#101820", "#fbbf24", "#9a6f18"] },
   { id: "sunset", name: "Sunset", description: "Rounded, warm and playful", color: "#fff1e6", swatches: ["#fff1e6", "#fb8b68", "#a94e37"] },
   { id: "ocean", name: "Ocean", description: "Crisp coastal glass", color: "#071b2c", swatches: ["#071b2c", "#38bdf8", "#0f6b8f"] },
   { id: "aurora", name: "Aurora", description: "Liquid glass in cool sky and sea-glass tones", color: "#eaf3fa", swatches: ["#eaf3fa", "#62c2da", "#286b9b"] },
   { id: "forest", name: "Forest", description: "Warm earth, olive, and leaf green", color: "#f3f1e5", swatches: ["#f3f1e5", "#98aa60", "#536b34"] },
   { id: "lavender", name: "Lavender", description: "Liquid glass in a dreamy violet dusk", color: "#1d1830", swatches: ["#1d1830", "#c4a7ff", "#7251b5"] },
-  { id: "midnight", name: "Midnight", description: "Liquid glass in warm ink and quiet amber", color: "#101820", swatches: ["#101820", "#fbbf24", "#9a6f18"] },
 ];
 
 function getDefaultState() {
@@ -126,7 +126,7 @@ function getDefaultState() {
     unlockedBadgeIds: [],
     notifications: [],
     preferences: {
-      theme: "aurora",
+      theme: "midnight",
     fontFamily: "theme",
     textSize: "standard",
     weekStart: "sunday",
@@ -143,7 +143,7 @@ function getDefaultState() {
       lockInNote: "",
       lockInNoteColor: "#fff1a8",
       sidebarCollapsed: false,
-      navigationMode: "auto",
+      navigationMode: "bottom",
     },
   };
 }
@@ -397,9 +397,9 @@ function loadState() {
           automaticLockInBreaksEnabled: savedState.preferences?.automaticLockInBreaksEnabled !== false,
           allowPastHabitEdits: Boolean(savedState.preferences?.allowPastHabitEdits),
           floatingWindowsTransparent: Boolean(savedState.preferences?.floatingWindowsTransparent),
-          navigationMode: ["auto", "sidebar", "bottom"].includes(savedState.preferences?.navigationMode)
-            ? savedState.preferences.navigationMode
-            : "auto",
+          navigationMode: savedState.preferences?.navigationMode === "sidebar"
+            ? "sidebar"
+            : "bottom",
           lastLockInDuration: Math.min(240, Math.max(1, Number(savedState.preferences?.lastLockInDuration) || defaultState.preferences.lastLockInDuration)),
           lockInNote: typeof savedState.preferences?.lockInNote === "string"
             ? savedState.preferences.lockInNote.slice(0, 500)
@@ -686,7 +686,7 @@ function applyDisplayPreferences(root = document.documentElement) {
 function applyTheme() {
   const activeTheme = APP_THEMES.some((theme) => theme.id === state.preferences.theme)
     ? state.preferences.theme
-    : "aurora";
+    : "midnight";
   document.documentElement.setAttribute("data-theme", activeTheme);
   applyDisplayPreferences();
   if (lockInPictureInPictureWindow && !lockInPictureInPictureWindow.closed) {
@@ -8598,7 +8598,7 @@ const views = {
         <img src="logo.svg" alt="Questify" class="consent-logo" width="64" height="64">
         <p class="dashboard-section__eyebrow">ONE LAST STEP</p>
         <h1 id="consent-title">Your data. Your choice.</h1>
-        <p class="text-muted consent-intro">Your progress stays in this browser unless you explicitly pair devices. Analytics loads only after you agree. Review the policies, then continue when you're ready.</p>
+        <p class="text-muted consent-intro">Your progress stays in this browser unless you explicitly pair devices. Plausible page analytics runs automatically; Google Tag Manager loads only after you accept the policies. Review the policies, then continue when you're ready.</p>
         <div class="consent-document-links">
           <a class="consent-document-link" href="privacy.html" target="_blank" rel="noopener">
             <span><strong>Privacy Policy</strong><small>What stays on your device and what analytics may process</small></span><span aria-hidden="true">↗</span>
@@ -9204,6 +9204,7 @@ const views = {
       <div class="settings-row settings-data-actions">
         <button type="button" class="btn btn-sm" id="export-data-btn"><span aria-hidden="true">↓</span> Export all data</button>
         <button type="button" class="btn-secondary btn-sm" id="import-data-btn">Import data</button>
+        <button type="button" class="btn-secondary btn-sm" id="settings-sync-devices-btn">${renderAppIcon("repeat")} Sync devices</button>
         <input type="file" id="import-data-file" accept=".json,application/json" hidden>
       </div>
       <p id="data-backup-status" class="text-muted" role="status" aria-live="polite"></p>
@@ -9212,19 +9213,18 @@ const views = {
     <section class="settings-section card navigation-preferences" aria-labelledby="navigation-preferences-title">
       <div class="settings-card-heading">
         <h3 id="navigation-preferences-title">Navigation preferences</h3>
-        <p class="text-muted">Choose how Questify navigation is arranged on this device. Auto adapts to your screen until you choose a layout.</p>
+        <p class="text-muted">Use the same floating glass dock on phone and desktop, or switch to a sidebar (a slide-out drawer on phones).</p>
       </div>
       <div class="navigation-choice-grid" role="group" aria-label="Navigation layout">
         ${[
-          ["auto", "Auto", "Adapts to screen size", "↔"],
+          ["bottom", "Floating dock", "Same glass dock on phone and desktop", "▱"],
           ["sidebar", "Sidebar", "Navigation beside your work", "☷"],
-          ["bottom", "Bottom bar", "Navigation along the bottom", "▱"],
         ].map(([mode, label, description, glyph]) => `
           <button type="button" class="navigation-choice ${state.preferences.navigationMode === mode ? "is-selected" : ""}" data-navigation-mode="${mode}" aria-pressed="${state.preferences.navigationMode === mode}">
             <span class="navigation-choice__preview navigation-choice__preview--${mode}" aria-hidden="true"><span>${glyph}</span><i></i><i></i><i></i></span>
             <strong>${label}</strong>
             <small>${description}</small>
-            ${mode === "auto" ? `<small class="navigation-choice__hint">Recommended</small>` : ""}
+            ${mode === "bottom" ? `<small class="navigation-choice__hint">Recommended</small>` : ""}
           </button>
         `).join("")}
       </div>
@@ -11270,6 +11270,7 @@ function attachSettingsHandlers() {
   }
 
   document.getElementById("export-data-btn")?.addEventListener("click", exportQuestifyData);
+  document.getElementById("settings-sync-devices-btn")?.addEventListener("click", () => navigateTo("sync"));
 
   const importDataButton = document.getElementById("import-data-btn");
   const importDataInput = document.getElementById("import-data-file");
@@ -12301,12 +12302,7 @@ function updateActiveNavButton() {
 }
 
 function applyNavigationLayout() {
-  const requestedMode = ["sidebar", "bottom"].includes(state.preferences.navigationMode)
-    ? state.preferences.navigationMode
-    : "auto";
-  const effectiveMode = requestedMode === "auto"
-    ? (window.matchMedia("(min-width: 900px)").matches ? "sidebar" : "bottom")
-    : requestedMode;
+  const effectiveMode = state.preferences.navigationMode === "sidebar" ? "sidebar" : "bottom";
   const isMobileSidebar = effectiveMode === "sidebar" && window.matchMedia("(max-width: 767.98px)").matches;
   if (!isMobileSidebar) {
     isMobileNavigationOpen = false;
@@ -12374,6 +12370,7 @@ function navigateTo(viewName, pushToHistory = true) {
 
   window.scrollTo(0, 0);
   renderView();
+  document.documentElement.classList.remove("app-is-loading");
   hideCustomTooltip();
 }
 
@@ -12526,6 +12523,7 @@ function renderErrorBoundary(error) {
       window.location.reload();
     });
   }
+  document.documentElement.classList.remove("app-is-loading");
 }
 
 try {

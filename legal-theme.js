@@ -9,7 +9,7 @@
   };
 
   function syncLegalTheme() {
-    let theme = "aurora";
+    let theme = "midnight";
     try {
       const saved = JSON.parse(localStorage.getItem("questify_state") || "{}");
       const savedTheme = saved.preferences && saved.preferences.theme;

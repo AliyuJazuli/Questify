@@ -1,9 +1,32 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="aurora">
+<html lang="en" class="app-is-loading" data-theme="midnight">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="theme-color" content="#eaf3fa">
+  <meta name="theme-color" content="#101820">
+  <style>
+    html.app-is-loading,
+    html.app-is-loading body {
+      min-height: 100%;
+      background: #101820;
+    }
+
+    html.app-is-loading body > #app {
+      visibility: hidden;
+    }
+
+    html.app-is-loading body > .startup-screen {
+      position: fixed;
+      z-index: 9999;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      padding: 1.25rem;
+      color: #f3f4f6;
+      background: #101820;
+      font: 16px/1.5 system-ui, sans-serif;
+    }
+  </style>
   <script>
     try {
       const savedState = JSON.parse(localStorage.getItem("questify_state") || "null");
@@ -100,10 +123,30 @@
       }
     }
   </script>
+  <!-- Privacy-friendly analytics by Plausible -->
+  <script async src="https://plausible.io/js/pa-W_mPGgcCpJZ_9bbOFE8wk.js"></script>
+  <script>
+    window.plausible=window.plausible||function(){(plausible.q=plausible.q||[]).push(arguments)},plausible.init=plausible.init||function(i){plausible.o=i||{}};
+    plausible.init()
+  </script>
 </head>
 <body>
 
   <a href="#main-content" class="skip-link">Skip to main content</a>
+
+  <div class="startup-screen" role="status" aria-live="polite">
+    <div class="startup-screen__content">
+      <div class="startup-screen__brand">
+        <span class="startup-screen__logo"><img src="logo.svg" alt="" width="42" height="42"></span>
+        <span>QUESTIFY</span>
+      </div>
+      <span class="startup-screen__spinner" aria-hidden="true"></span>
+      <p class="startup-screen__eyebrow">YOUR PERSONAL HABIT SPACE</p>
+      <h1>Getting your space ready</h1>
+      <p class="startup-screen__message">Loading your habits and settings…</p>
+      <a class="startup-screen__reload" href="./">Taking longer? Reload Questify</a>
+    </div>
+  </div>
 
   <div id="app">
     <svg class="icon-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">

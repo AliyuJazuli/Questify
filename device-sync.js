@@ -1654,6 +1654,16 @@
 
   function renderPage() {
     const view = getViewState();
+    const hasPairingCode = Boolean(view.inviteExpiresAt && !view.hasInvite);
+    const statusLabels = {
+      connected: "Connected",
+      approval: "Approval needed",
+      error: "Needs attention",
+      reconnecting: "Reconnecting",
+      connecting: "Connecting",
+      ready: "Ready",
+      idle: "Ready",
+    };
     const deviceRows = view.pairedDevices.length
       ? view.pairedDevices.map((device) => {
         const connected = Boolean(connections.get(device.deviceId)?.open);
@@ -1665,46 +1675,49 @@
               <strong>${escapeHTML(device.name || "Questify device")}</strong>
               <span>${device.lastSeenAt ? `Last connected ${escapeHTML(new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(device.lastSeenAt)))}` : "Waiting for this device"}</span>
             </div>
-            <span class="device-sync__connection ${connected ? "is-connected" : retrying ? "is-retrying" : ""}">${connected ? "Connected" : retrying ? "Offline - retrying" : "Offline"}</span>
-            <button type="button" class="btn-secondary btn-sm" data-sync-remove="${escapeAttribute(device.deviceId)}">Remove</button>
+            <span class="device-sync__connection ${connected ? "is-connected" : retrying ? "is-retrying" : ""}" aria-label="Connection status">${connected ? "Connected" : retrying ? "Retrying" : "Offline"}</span>
+            <button type="button" class="btn-secondary btn-sm" data-sync-remove="${escapeAttribute(device.deviceId)}" aria-label="Remove ${escapeAttribute(device.name || "Questify device")}">Remove</button>
           </li>
         `;
       }).join("")
-      : `<li class="device-sync__empty">No other devices are paired yet.</li>`;
+      : "";
 
     return `
       <section class="device-sync" aria-labelledby="device-sync-title">
         <header class="device-sync__header">
-          <div>
-            <p class="dashboard-section__eyebrow">YOUR PROGRESS, ON YOUR DEVICES</p>
+          <div class="device-sync__header-copy">
+            <p class="dashboard-section__eyebrow">YOUR PROGRESS, YOUR DEVICES</p>
             <h2 id="device-sync-title">Sync Devices</h2>
-            <p>Pair your phone and computer once. Progress syncs directly while both devices are online; Questify retries automatically while this page is open.</p>
+            <p>Pair your phone and computer once. Updates sync when both devices are online, and offline changes catch up when they reconnect.</p>
           </div>
-          <span class="device-sync__status" data-state="${escapeAttribute(view.status)}">
-            <span aria-hidden="true"></span>${escapeHTML(view.status === "connected" ? "Connected" : view.status === "approval" ? "Approval needed" : view.status === "error" ? "Needs attention" : view.status === "reconnecting" ? "Reconnecting" : view.status === "connecting" ? "Connecting" : "Ready")}
-          </span>
+          <div class="device-sync__header-meta">
+            <span class="device-sync__status" data-state="${escapeAttribute(view.status)}">
+              <span aria-hidden="true"></span>${escapeHTML(statusLabels[view.status] || "Ready")}
+            </span>
+            <span class="device-sync__paired-count"><strong>${view.pairedDevices.length}</strong> paired ${view.pairedDevices.length === 1 ? "device" : "devices"}</span>
+          </div>
         </header>
 
         ${view.statusMessage ? `<p class="device-sync__message ${view.status === "error" ? "is-error" : ""}" role="status" aria-live="polite">${escapeHTML(view.statusMessage)}</p>` : ""}
 
         ${view.hasInvite ? `
           <section class="card device-sync__join" aria-labelledby="device-sync-join-title">
-            <div class="device-sync__step">01</div>
-            <div>
+            <div class="device-sync__join-icon" aria-hidden="true">↗</div>
+            <div class="device-sync__join-copy">
               <p class="dashboard-section__eyebrow">PAIRING REQUEST</p>
-              <h3 id="device-sync-join-title">Connecting to your other device</h3>
-              <p>Keep this page open while the other device approves the connection.${view.inviteExpiresAt ? ` This code expires in <strong id="sync-invite-countdown">${formatCountdown(view.inviteExpiresAt)}</strong>.` : ""}</p>
+              <h3 id="device-sync-join-title">Waiting for approval</h3>
+              <p>On the device that displayed the QR code, approve this pairing request to finish connecting.${view.inviteExpiresAt ? ` The request expires in <strong id="sync-invite-countdown">${formatCountdown(view.inviteExpiresAt)}</strong>.` : ""}</p>
             </div>
           </section>
         ` : ""}
 
         ${view.pendingRequest ? `
           <section class="card device-sync__approval" aria-labelledby="device-sync-approval-title">
-            <div class="device-sync__step">!</div>
+            <div class="device-sync__approval-icon" aria-hidden="true">!</div>
             <div class="device-sync__approval-copy">
-              <p class="dashboard-section__eyebrow">CHECK BEFORE APPROVING</p>
+              <p class="dashboard-section__eyebrow">YOUR APPROVAL IS REQUIRED</p>
               <h3 id="device-sync-approval-title">${escapeHTML(view.pendingRequest.deviceName)} wants to pair</h3>
-              <p>Only approve if you are pairing your own device. This allows its Questify data to sync with this browser.</p>
+              <p>Only approve a device you own. Paired devices can sync your habits, check-ins, challenges, notes, and progress.</p>
             </div>
             <div class="device-sync__actions">
               <button type="button" class="btn" data-sync-action="approve">Approve device</button>
@@ -1718,59 +1731,112 @@
             <div class="device-sync__card-heading">
               <div class="device-sync__step">01</div>
               <div>
-                <p class="dashboard-section__eyebrow">ADD A DEVICE</p>
-                <h3 id="device-sync-pair-title">${view.pairedDevices.length ? "Pair another device" : "Start with your other device"}</h3>
+                <p class="dashboard-section__eyebrow">SECURE DEVICE PAIRING</p>
+                <h3 id="device-sync-pair-title">Add a device</h3>
               </div>
             </div>
-            <p>Create a temporary code on this device, then scan it with your other device. Or scan another device's code here using Questify's built-in camera scanner.</p>
-            <label class="device-sync__label" for="sync-device-name">Name this device</label>
-            <div class="device-sync__name-row">
-              <input id="sync-device-name" type="text" maxlength="40" value="${escapeAttribute(view.deviceName)}" autocomplete="off">
-              <button type="button" class="btn-secondary btn-sm" data-sync-action="save-name">Save name</button>
-            </div>
-            <button type="button" class="btn device-sync__create" data-sync-action="create-qr">Create pairing QR code</button>
-            <button type="button" class="btn-secondary device-sync__scan" data-sync-action="scan-qr">Scan pairing QR with Questify</button>
-            ${view.scannerOpen ? `
-              <section class="device-sync__scanner" aria-label="Questify QR scanner">
-                <div class="device-sync__scanner-view">
-                  <video id="sync-scanner-video" autoplay playsinline muted aria-label="Camera preview for pairing QR code"></video>
-                  <span class="device-sync__scanner-guide" aria-hidden="true"></span>
+            <p class="device-sync__pair-intro">Create a one-time QR code, then scan it from Questify on your other device. You can also scan a code here.</p>
+
+            <div class="device-sync__pair-layout">
+              <div class="device-sync__pair-controls">
+                <div class="device-sync__this-device">
+                  <span class="device-sync__device-icon" aria-hidden="true">⌁</span>
+                  <span>
+                    <small>THIS DEVICE</small>
+                    <strong>${escapeHTML(view.deviceName)}</strong>
+                  </span>
                 </div>
-                <p id="sync-scanner-message" role="status" aria-live="polite">${escapeHTML(view.scannerMessage)}</p>
-                <button type="button" class="btn-secondary btn-sm" data-sync-action="stop-scan">Stop scanning</button>
-              </section>
-            ` : ""}
-            <div class="device-sync__qr-wrap">
-              ${view.inviteExpiresAt && !view.hasInvite ? `<p class="device-sync__expiry">Time remaining: <strong id="sync-invite-countdown">${formatCountdown(view.inviteExpiresAt)}</strong></p>` : ""}
-              <div id="sync-qr-code" class="device-sync__qr" aria-label="Temporary device pairing QR code"></div>
-              <p class="text-muted">${view.inviteExpiresAt ? "Pairing code expires in ten minutes. Approve the other device to finish pairing." : "Pairing codes expire after ten minutes and pair only after you approve the other device."}</p>
-              <details>
-                <summary>Can't scan the QR code?</summary>
-                <p>Open Sync Devices on the other device to use Questify's built-in scanner, or open the QR code's link there. Avoid sharing it with anyone else.</p>
-                <code id="sync-pairing-url"></code>
-              </details>
+                <label class="device-sync__label" for="sync-device-name">Device name</label>
+                <div class="device-sync__name-row">
+                  <input id="sync-device-name" type="text" maxlength="40" value="${escapeAttribute(view.deviceName)}" autocomplete="off">
+                  <button type="button" class="btn-secondary btn-sm" data-sync-action="save-name">Save</button>
+                </div>
+                <div class="device-sync__pair-actions">
+                  <button type="button" class="btn device-sync__create" data-sync-action="create-qr">Create pairing QR code</button>
+                  <button type="button" class="btn-secondary device-sync__scan" data-sync-action="scan-qr">Scan a code with this device</button>
+                </div>
+                ${view.scannerOpen ? `
+                  <section class="device-sync__scanner" aria-label="Questify QR scanner">
+                    <div class="device-sync__scanner-view">
+                      <video id="sync-scanner-video" autoplay playsinline muted aria-label="Camera preview for pairing QR code"></video>
+                      <span class="device-sync__scanner-guide" aria-hidden="true"></span>
+                    </div>
+                    <p id="sync-scanner-message" role="status" aria-live="polite">${escapeHTML(view.scannerMessage)}</p>
+                    <button type="button" class="btn-secondary btn-sm" data-sync-action="stop-scan">Stop scanning</button>
+                  </section>
+                ` : ""}
+              </div>
+
+              ${view.hasInvite ? "" : `
+                <aside class="device-sync__qr-panel" aria-label="Pairing QR code">
+                  <div class="device-sync__qr-heading">
+                    <strong>${hasPairingCode ? "Ready to scan" : "Your pairing code"}</strong>
+                    <span>${hasPairingCode ? `<span class="device-sync__countdown" id="sync-invite-countdown">${formatCountdown(view.inviteExpiresAt)}</span> left` : "10 min expiry"}</span>
+                  </div>
+                  <div id="sync-qr-code" class="device-sync__qr${hasPairingCode ? " is-ready" : ""}" aria-label="Temporary device pairing QR code">
+                    ${hasPairingCode ? "" : `<div class="device-sync__qr-placeholder" aria-hidden="true"><span>⌗</span><strong>Your QR code appears here</strong><small>Create a code to start pairing</small></div>`}
+                  </div>
+                  <p class="device-sync__qr-caption">${hasPairingCode ? "Scan with Questify on your other device, then approve it here." : "A temporary code is generated only when you choose to pair."}</p>
+                </aside>
+              `}
             </div>
+            <details class="device-sync__manual-link">
+              <summary>Can't scan the QR code?</summary>
+              <p>Open the QR code's link on your other device. Treat this link like a password while it is active.</p>
+              <code id="sync-pairing-url"></code>
+            </details>
           </section>
 
           <section class="card device-sync__devices-card" aria-labelledby="device-sync-devices-title">
             <div class="device-sync__card-heading">
-              <div class="device-sync__step">02</div>
+              <div class="device-sync__step device-sync__step--secondary">02</div>
               <div>
-                <p class="dashboard-section__eyebrow">YOUR DEVICE NETWORK</p>
+                <p class="dashboard-section__eyebrow">CONNECTED TO YOUR SPACE</p>
                 <h3 id="device-sync-devices-title">Paired devices</h3>
               </div>
             </div>
-            <ul class="device-sync__device-list">${deviceRows}</ul>
             ${view.pairedDevices.length ? `
-              <p class="device-sync__retry-note">Offline devices reconnect automatically while Questify is open on both devices. You can also start a retry now.</p>
-              <button type="button" class="btn-secondary btn-sm" data-sync-action="retry">Retry connection now</button>
-            ` : ""}
+              <ul class="device-sync__device-list" aria-label="Paired devices">${deviceRows}</ul>
+              <div class="device-sync__devices-footer">
+                <p class="device-sync__retry-note">Offline devices reconnect automatically while Questify is open on both devices.</p>
+                <button type="button" class="btn-secondary btn-sm" data-sync-action="retry">Reconnect devices</button>
+              </div>
+            ` : `
+              <div class="device-sync__empty">
+                <span class="device-sync__empty-icon" aria-hidden="true">⌁</span>
+                <strong>No devices paired yet</strong>
+                <p>Your other devices will appear here after you approve the first pairing.</p>
+              </div>
+            `}
           </section>
         </div>
 
-        <section class="device-sync__footnote" aria-label="Sync behavior">
-          <strong>How it works</strong>
-          <p>Questify keeps your data on your devices and transfers updates directly between connected browsers. A signaling service helps devices find each other; it does not store your Questify progress. Offline changes stay on their original device until the devices reconnect. Theme, notification, and navigation preferences remain local to each device.</p>
+        <section class="device-sync__how" aria-labelledby="device-sync-how-title">
+          <div class="device-sync__how-heading">
+            <span class="device-sync__how-icon" aria-hidden="true">↔</span>
+            <div>
+              <h3 id="device-sync-how-title">What to expect</h3>
+              <p>Your data stays on your devices; pairing controls which devices can exchange it.</p>
+            </div>
+          </div>
+          <div class="device-sync__how-grid">
+            <div>
+              <span>01</span>
+              <strong>Pair with approval</strong>
+              <p>Only approve a device you own. Pairing codes expire after ten minutes.</p>
+            </div>
+            <div>
+              <span>02</span>
+              <strong>Keep working offline</strong>
+              <p>Changes stay on their original device until both devices are open and connected again.</p>
+            </div>
+            <div>
+              <span>03</span>
+              <strong>Preferences stay local</strong>
+              <p>Themes, notifications, and navigation preferences are set separately on each device.</p>
+            </div>
+          </div>
+          <p class="device-sync__footnote">PeerJS signaling helps browsers find each other; the sync experience depends on both devices being online and their network allowing a peer connection.</p>
         </section>
       </section>
     `;

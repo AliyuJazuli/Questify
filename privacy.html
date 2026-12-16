@@ -1,25 +1,31 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="aurora">
+<html lang="en" data-theme="midnight">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="robots" content="index, follow">
-  <meta name="description" content="Read Questify's privacy policy: what habit and challenge data stays on your device, how optional analytics work, and how to manage reminders.">
+  <meta name="description" content="Read Questify's privacy policy: what habit and challenge data stays on your device, how privacy-friendly analytics work, and how to manage reminders.">
   <link rel="canonical" href="https://questify-hydev.netlify.app/privacy.html">
-  <meta name="theme-color" content="#eaf3fa">
+  <meta name="theme-color" content="#101820">
   <title>Privacy Policy — Questify</title>
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Questify">
   <meta property="og:title" content="Privacy Policy — Questify">
-  <meta property="og:description" content="Learn what Questify stores on your device, how optional analytics work, and how to manage browser reminders.">
+  <meta property="og:description" content="Learn what Questify stores on your device, how privacy-friendly analytics work, and how to manage browser reminders.">
   <meta property="og:url" content="https://questify-hydev.netlify.app/privacy.html">
   <meta property="og:image" content="https://questify-hydev.netlify.app/social-preview.png">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Privacy Policy — Questify">
-  <meta name="twitter:description" content="Learn what Questify stores on your device, how optional analytics work, and how to manage browser reminders.">
+  <meta name="twitter:description" content="Learn what Questify stores on your device, how privacy-friendly analytics work, and how to manage browser reminders.">
   <meta name="twitter:image" content="https://questify-hydev.netlify.app/social-preview.png">
   <link rel="stylesheet" href="style.css">
   <script src="legal-theme.js"></script>
+  <!-- Privacy-friendly analytics by Plausible -->
+  <script async src="https://plausible.io/js/pa-W_mPGgcCpJZ_9bbOFE8wk.js"></script>
+  <script>
+    window.plausible=window.plausible||function(){(plausible.q=plausible.q||[]).push(arguments)},plausible.init=plausible.init||function(i){plausible.o=i||{}};
+    plausible.init()
+  </script>
 </head>
 <body>
   <main class="privacy-main legal-main">
@@ -37,7 +43,7 @@
 
       <aside class="legal-summary" aria-label="Privacy at a glance">
         <strong>At a glance</strong>
-        <p>Your progress stays in this browser unless you choose to pair devices. When paired devices are online, Questify transfers selected progress through an encrypted browser-to-browser WebRTC connection. A third-party signaling service helps them find each other but does not store Questify progress. Google Tag Manager loads only after you accept this policy.</p>
+        <p>Your progress stays in this browser unless you choose to pair devices. When paired devices are online, Questify transfers selected progress through an encrypted browser-to-browser WebRTC connection. A third-party signaling service helps them find each other but does not store Questify progress. Plausible Analytics measures site visits without cookies; Google Tag Manager loads only after you accept this policy.</p>
       </aside>
 
       <section>
@@ -62,6 +68,7 @@
       <section>
         <h2>Hosting, analytics, and fonts</h2>
         <p>The hosting provider may process basic connection information to deliver the app. After you accept this policy, Questify loads Google Tag Manager (container GTM-PLR36HV7). Google may receive connection details such as your IP address and basic browser or device information. Tags configured in the container may process page or interaction data under their configuration and Google's policies.</p>
+        <p>Questify also loads Plausible Analytics on its public pages to measure site usage. Plausible says it does not use cookies, local storage, or persistent cross-day identifiers. It processes page URLs, referrers, browser/device categories, and approximate location for aggregate statistics; its data policy says raw IP addresses and full user-agent strings are not stored. Questify does not send habit names, challenge text, Sticky Note content, or progress values to Plausible. See <a href="https://plausible.io/data-policy" rel="noopener noreferrer">Plausible's data policy</a> for details.</p>
         <p>Questify does not add habit names, challenge text, Sticky Note content, or progress values to analytics events. The container should not be configured to collect entered content or other sensitive information. When online, Questify also loads its display font from Google Fonts; your browser may contact Google's font service. System fonts are used if the service is unavailable.</p>
       </section>
 
@@ -69,7 +76,7 @@
         <h2>Your choices</h2>
         <ul>
           <li>Choose whether to enable reminders and manage their permission in your browser.</li>
-          <li>Review this policy before continuing; Google Tag Manager loads only after you accept it.</li>
+          <li>Plausible Analytics runs on public pages without cookies; Google Tag Manager loads only after you accept this policy.</li>
           <li>Use Reset All Data in Settings, or clear Questify site data in your browser, to remove locally stored progress.</li>
         </ul>
       </section>
