@@ -37,13 +37,15 @@
 
       <aside class="legal-summary" aria-label="Privacy at a glance">
         <strong>At a glance</strong>
-        <p>Your habits, challenges, notes, and progress stay in this browser. Google Tag Manager loads only after you accept the policy. Questify does not send your entered content or progress to its servers.</p>
+        <p>Your progress stays in this browser unless you choose to pair devices. When paired devices are online, Questify transfers selected progress through an encrypted browser-to-browser WebRTC connection. A third-party signaling service helps them find each other but does not store Questify progress. Google Tag Manager loads only after you accept this policy.</p>
       </aside>
 
       <section>
-        <h2>Your progress stays in this browser</h2>
-        <p>Questify has no account system or user-data backend. Your profile name, habits, challenges, check-ins, XP, badges, saved Sticky Notes, preferences, and notification history are stored in this browser's local storage. A Lock In note remains with its active session unless you save it to Sticky Notes. Open Picture-in-Picture windows are temporary and are not saved as progress.</p>
-        <p>The app's offline files are cached by your browser. Your progress is not synchronized to Questify servers or between your devices. Clearing Questify's site data in this browser removes its saved progress and offline files.</p>
+        <h2>Your progress stays on your devices</h2>
+        <p>Questify has no account system or Questify user-data backend. Your profile name, habits, check-ins, challenges, XP, badges, saved Sticky Notes, preferences, and notification history are stored in this browser's local storage. A Lock In note remains with its active session unless you save it to Sticky Notes. Open Picture-in-Picture windows are temporary and are not saved as progress.</p>
+        <p>Device sync is optional and starts only after you pair another device by QR code and approve it. When paired browsers are open and connected, Questify synchronizes profile progress, habits and check-ins, challenges, XP, badges, and saved Sticky Notes directly between those browsers. Active Lock In sessions, notification history, theme and other device preferences are not synchronized. Offline changes remain on their original device until the devices reconnect; Questify does not queue changes on a data server or sync while the browser is closed.</p>
+        <p>Questify uses PeerJS signaling to establish the connection. The signaling service can process connection metadata such as peer identifiers, IP addresses, and connection timing, but Questify progress is transferred through an encrypted WebRTC data channel rather than stored by that service. Connection establishment may fail on networks that block peer-to-peer WebRTC; Questify does not configure a TURN relay. A temporary QR code contains a short-lived pairing token and the host device's peer identifier. Approve only devices you control.</p>
+        <p>PeerJS and the QR-code generator are loaded from third-party CDNs when you use device sync; those providers may receive ordinary request metadata such as your IP address and browser details. The app's offline files are cached by your browser. Clearing Questify's site data removes local progress and device-pairing information from that browser.</p>
       </section>
 
       <section>

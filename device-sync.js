@@ -1,0 +1,1375 @@
+(() => {
+  "use strict";
+
+  const global = window;
+  const STORAGE_KEY = "questify_device_sync_v1";
+  const OWNER_KEY = "questify_device_sync_owner";
+  const PEERJS_URL = "https://unpkg.com/peerjs@1.5.5/dist/peerjs.min.js";
+  const QRCODE_URL = "https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js";
+  const ENTITY_TYPES = ["habits", "challenges", "notes", "habitXpLedger"];
+  const RESERVED_ENTITY_IDS = new Set(Object.getOwnPropertyNames(Object.prototype));
+  const PROFILE_FIELDS = new Set([
+    "name",
+    "dailyGoal",
+    "isOnboarded",
+    "hasSeenTour",
+    "hasCompletedTour",
+    "hasSeenFirstStepWelcome",
+    "streak",
+    "lastCompletedDate",
+  ]);
+  const MAX_SYNC_BYTES = 10 * 1024 * 1024;
+  const CHUNK_BYTES = 24 * 1024;
+  const OWNER_LEASE_MS = 120000;
+  const OWNER_HEARTBEAT_MS = 30000;
+  const TAB_ID = randomHex(16);
+
+  let metadata = null;
+  let hooks = null;
+  let peer = null;
+  let peerReady = null;
+  let ownerHeartbeat = null;
+  let reconnectTimeout = null;
+  let ownsSyncTab = false;
+  let pendingInvite = null;
+  let pendingRequest = null;
+  let inviteConnection = null;
+  let inviteTokenFromUrl = null;
+  let invitePeerId = null;
+  let pairingQrUrl = "";
+  let status = "idle";
+  let statusMessage = "";
+  let scriptLoads = new Map();
+  let chunkBuffers = new Map();
+  const connections = new Map();
+
+  function randomHex(byteCount) {
+    const bytes = new Uint8Array(byteCount);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  }
+
+  function sanitizeIncomingNoteHtml(value) {
+    if (typeof global.sanitizeStickyNoteHtml === "function") {
+      return global.sanitizeStickyNoteHtml(value);
+    }
+    const template = document.createElement("template");
+    template.innerHTML = value;
+    template.content.querySelectorAll("script, style, iframe, object, embed, form, input, button").forEach((node) => node.remove());
+    template.content.querySelectorAll("*").forEach((node) => {
+      for (const attribute of [...node.attributes]) {
+        if (/^on/i.test(attribute.name) || ["href", "src"].includes(attribute.name) &&
+            !/^(https?:|mailto:|#)/i.test(attribute.value)) {
+          node.removeAttribute(attribute.name);
+        }
+      }
+    });
+    return template.innerHTML.slice(0, 10000);
+  }
+
+  function makeVersion(counter, deviceId) {
+    return { counter, deviceId };
+  }
+
+  function isValidVersion(version) {
+    return Boolean(version &&
+      Number.isSafeInteger(version.counter) &&
+      version.counter >= 0 &&
+      typeof version.deviceId === "string" &&
+      version.deviceId.length <= 100);
+  }
+
+  function compareVersions(left, right) {
+    if (!isValidVersion(left)) left = null;
+    if (!isValidVersion(right)) right = null;
+    if (!left) return right ? -1 : 0;
+    if (!right) return 1;
+    if (left.counter !== right.counter) return left.counter - right.counter;
+    return String(left.deviceId).localeCompare(String(right.deviceId));
+  }
+
+  function nextVersion() {
+    metadata.clock += 1;
+    return makeVersion(metadata.clock, `${metadata.deviceId}:${TAB_ID}`);
+  }
+
+  function versionMap(type) {
+    return metadata.versions[type];
+  }
+
+  function ensureMetadata() {
+    if (metadata) return metadata;
+    let saved = null;
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) saved = JSON.parse(raw);
+    } catch (error) {
+      console.error("Could not read device sync data:", error);
+      status = "error";
+      statusMessage = "Saved sync settings could not be read. Remove this device's sync setup and pair it again.";
+    }
+
+    const validSaved = saved && saved.version === 1 && typeof saved.deviceId === "string";
+    metadata = {
+      version: 1,
+      initialized: Boolean(saved?.initialized),
+      deviceId: validSaved ? saved.deviceId : randomHex(16),
+      clock: Number.isSafeInteger(saved?.clock) ? saved.clock : 0,
+      pairedDevices: Array.isArray(saved?.pairedDevices) ? saved.pairedDevices : [],
+      versions: Object.fromEntries(ENTITY_TYPES.map((type) => [type, saved?.versions?.[type] || {}])),
+      tombstones: Object.fromEntries(ENTITY_TYPES.map((type) => [type, saved?.tombstones?.[type] || {}])),
+      checkins: saved?.checkins && typeof saved.checkins === "object" ? saved.checkins : {},
+      xpEvents: saved?.xpEvents && typeof saved.xpEvents === "object" ? saved.xpEvents : {},
+      xpBaseline: Number.isFinite(saved?.xpBaseline) ? saved.xpBaseline : null,
+      profile: saved?.profile && typeof saved.profile === "object" ? saved.profile : {},
+      badges: Array.isArray(saved?.badges) ? saved.badges : [],
+      baseline: saved?.baseline && typeof saved.baseline === "object" ? saved.baseline : null,
+      pendingInvite: null,
+    };
+    return metadata;
+  }
+
+  function persistMetadata() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(metadata));
+      return true;
+    } catch (error) {
+      console.error("Could not save device sync data:", error);
+      status = "error";
+      statusMessage = error?.name === "QuotaExceededError"
+        ? "Browser storage is full. Sync changes cannot be saved on this device."
+        : "Sync settings could not be saved. Check this browser's storage permissions.";
+      notifyUi();
+      return false;
+    }
+  }
+
+  function clone(value) {
+    return JSON.parse(JSON.stringify(value));
+  }
+
+  function getSharedState(source) {
+    const shared = {
+      user: {
+        name: source.user.name,
+        dailyGoal: source.user.dailyGoal,
+        isOnboarded: source.user.isOnboarded,
+        hasSeenTour: source.user.hasSeenTour,
+        hasCompletedTour: source.user.hasCompletedTour,
+        hasSeenFirstStepWelcome: source.user.hasSeenFirstStepWelcome,
+        streak: source.user.streak,
+        lastCompletedDate: source.user.lastCompletedDate,
+      },
+      habits: clone(source.habits || []),
+      challenges: clone((source.challenges || []).filter((item) => !item.isLockIn || item.completed)),
+      notes: clone(source.notes || []),
+      habitXpLedger: clone(source.habitXpLedger || []),
+      unlockedBadgeIds: [...new Set(source.unlockedBadgeIds || [])],
+    };
+    return shared;
+  }
+
+  function fingerprint(value) {
+    const serialized = JSON.stringify(value);
+    let first = 2166136261;
+    let second = 0x9e3779b9;
+    for (let index = 0; index < serialized.length; index += 1) {
+      const code = serialized.charCodeAt(index);
+      first = Math.imul(first ^ code, 16777619);
+      second = Math.imul(second ^ code, 2246822519);
+    }
+    return `${serialized.length}:${(first >>> 0).toString(16)}${(second >>> 0).toString(16)}`;
+  }
+
+  function createBaseline(shared) {
+    const records = {};
+    for (const type of ENTITY_TYPES) {
+      records[type] = {};
+      for (const item of shared[type]) {
+        records[type][getRecordId(type, item)] = fingerprint(recordComparable(type, item));
+      }
+    }
+    return {
+      records,
+      checkins: Object.fromEntries(Object.entries(getCheckinMap(shared.habits)).map(([id, dates]) => [
+        id,
+        Object.fromEntries(Object.keys(dates).map((date) => [date, true])),
+      ])),
+      profile: getProfileFields(shared),
+      xpEvents: getXpEvents(shared),
+      badges: [...shared.unlockedBadgeIds],
+    };
+  }
+
+  function getRecordId(type, item) {
+    if (type === "habitXpLedger") {
+      return typeof item.id === "string" ? item.id : `${item.habitId}:${item.date}`;
+    }
+    if (typeof item.id === "string" && item.id) return item.id;
+    const serialized = JSON.stringify(item);
+    let hash = 2166136261;
+    for (let index = 0; index < serialized.length; index += 1) {
+      hash = Math.imul(hash ^ serialized.charCodeAt(index), 16777619);
+    }
+    return `${type}-${(hash >>> 0).toString(16)}`;
+  }
+
+  function isValidEntityId(id) {
+    return typeof id === "string" &&
+      /^[A-Za-z0-9:_-]{1,160}$/.test(id) &&
+      !RESERVED_ENTITY_IDS.has(id);
+  }
+
+  function sanitizeProfileValue(field, value) {
+    if (field === "name") return typeof value === "string" ? value.slice(0, 40) : "";
+    if (field === "dailyGoal") return Number.isFinite(value) ? Math.min(20, Math.max(1, Math.round(value))) : 3;
+    if (field === "streak") return Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
+    if (field === "lastCompletedDate") {
+      return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : null;
+    }
+    return Boolean(value);
+  }
+
+  function recordComparable(type, item) {
+    if (type !== "habits") return item;
+    const { completedDates, xpAwardedDates, ...fields } = item;
+    return fields;
+  }
+
+  function getRecordsById(type, rows) {
+    return Object.fromEntries(rows.map((item) => [getRecordId(type, item), item]));
+  }
+
+  function getCheckinMap(habits) {
+    const result = {};
+    for (const habit of habits) {
+      result[habit.id] = {};
+      for (const date of new Set(habit.completedDates || [])) {
+        result[habit.id][date] = { active: true, version: null };
+      }
+    }
+    return result;
+  }
+
+  function getXpEvents(source) {
+    const events = {};
+    for (const entry of source.habitXpLedger) {
+      const id = typeof entry.id === "string" ? entry.id : `${entry.habitId}:${entry.date}`;
+      events[`habit:${id}`] = Number(entry.amount) || 0;
+    }
+    for (const challenge of source.challenges) {
+      if (challenge.completed && Number.isFinite(challenge.xpValue)) {
+        events[`challenge:${challenge.id}`] = challenge.xpValue;
+      }
+    }
+    return events;
+  }
+
+  function getXpEventTotal(events) {
+    return Object.values(events).reduce((total, amount) => total + (Number(amount) || 0), 0);
+  }
+
+  function getProfileFields(source) {
+    return {
+      name: source.user.name,
+      dailyGoal: source.user.dailyGoal,
+      isOnboarded: Boolean(source.user.isOnboarded),
+      hasSeenTour: Boolean(source.user.hasSeenTour),
+      hasCompletedTour: Boolean(source.user.hasCompletedTour),
+      hasSeenFirstStepWelcome: Boolean(source.user.hasSeenFirstStepWelcome),
+      streak: Number(source.user.streak) || 0,
+      lastCompletedDate: source.user.lastCompletedDate || null,
+    };
+  }
+
+  function seedMetadata(source) {
+    if (metadata.initialized) {
+      let updated = false;
+      for (const dateMap of Object.values(metadata.checkins)) {
+        if (!dateMap || typeof dateMap !== "object") continue;
+        for (const checkin of Object.values(dateMap)) {
+          if (checkin?.active && !isValidVersion(checkin.version)) {
+            checkin.version = nextVersion();
+            updated = true;
+          }
+        }
+      }
+      if (!metadata.baseline?.records) {
+        metadata.baseline = createBaseline(getSharedState(source));
+        updated = true;
+      }
+      if (updated) persistMetadata();
+      return;
+    }
+    const shared = getSharedState(source);
+    for (const type of ENTITY_TYPES) {
+      for (const item of shared[type]) {
+        const id = getRecordId(type, item);
+        metadata.versions[type][id] = nextVersion();
+      }
+    }
+    metadata.checkins = getCheckinMap(shared.habits);
+    for (const dateMap of Object.values(metadata.checkins)) {
+      for (const checkin of Object.values(dateMap)) {
+        checkin.version = nextVersion();
+      }
+    }
+    metadata.xpEvents = getXpEvents(shared);
+    metadata.xpBaseline = Math.max(0, (Number(source.user.xp) || 0) - getXpEventTotal(metadata.xpEvents));
+    metadata.badges = [...new Set(shared.unlockedBadgeIds)];
+    for (const [field, value] of Object.entries(getProfileFields(shared))) {
+      metadata.profile[field] = { value, version: nextVersion() };
+    }
+    metadata.baseline = createBaseline(shared);
+    metadata.initialized = true;
+    persistMetadata();
+  }
+
+  function touchCheckins(previous, currentCheckins) {
+    let changed = false;
+    for (const id of new Set([...Object.keys(previous.checkins || {}), ...Object.keys(currentCheckins)])) {
+      const before = previous.checkins?.[id] || {};
+      const after = currentCheckins[id] || {};
+      for (const date of new Set([...Object.keys(before), ...Object.keys(after)])) {
+        const active = Boolean(after[date]);
+        if (Boolean(before[date]) === active) continue;
+        if (!metadata.checkins[id]) metadata.checkins[id] = {};
+        metadata.checkins[id][date] = { active, version: nextVersion() };
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  function recordLocalChanges(source) {
+    ensureMetadata();
+    const current = getSharedState(source);
+    if (!metadata.baseline) {
+      seedMetadata(source);
+      return false;
+    }
+    const previous = metadata.baseline;
+    const currentBaseline = createBaseline(current);
+    let changed = touchCheckins(previous, currentBaseline.checkins);
+
+    for (const type of ENTITY_TYPES) {
+      const before = previous.records?.[type] || {};
+      const after = currentBaseline.records[type];
+      for (const id of new Set([...Object.keys(before), ...Object.keys(after)])) {
+        const prior = before[id];
+        const next = after[id];
+        if (prior && !next) {
+          metadata.tombstones[type][id] = nextVersion();
+          changed = true;
+        } else if (next && prior !== next) {
+          metadata.versions[type][id] = nextVersion();
+          delete metadata.tombstones[type][id];
+          changed = true;
+        }
+      }
+    }
+
+    const priorProfile = previous.profile || {};
+    const nextProfile = currentBaseline.profile;
+    const activityChanged = priorProfile.streak !== nextProfile.streak ||
+      priorProfile.lastCompletedDate !== nextProfile.lastCompletedDate;
+    if (activityChanged) {
+      const version = nextVersion();
+      metadata.profile.streak = { value: nextProfile.streak, version };
+      metadata.profile.lastCompletedDate = { value: nextProfile.lastCompletedDate, version };
+      changed = true;
+    }
+    for (const [field, value] of Object.entries(nextProfile)) {
+      if (field === "streak" || field === "lastCompletedDate") continue;
+      if (JSON.stringify(priorProfile[field]) !== JSON.stringify(value)) {
+        metadata.profile[field] = { value, version: nextVersion() };
+        changed = true;
+      }
+    }
+
+    for (const [eventId, amount] of Object.entries(currentBaseline.xpEvents)) {
+      if (!Object.prototype.hasOwnProperty.call(metadata.xpEvents, eventId)) {
+        metadata.xpEvents[eventId] = amount;
+        changed = true;
+      }
+    }
+    for (const id of currentBaseline.badges) {
+      if (!metadata.badges.includes(id)) {
+        metadata.badges.push(id);
+        changed = true;
+      }
+    }
+
+    metadata.baseline = currentBaseline;
+    persistMetadata();
+    if (changed) broadcastSnapshot();
+    return changed;
+  }
+
+  function mergeVersionedRecords(type, incoming, stateRows) {
+    const local = getRecordsById(type, stateRows);
+    const incomingRecords = Array.isArray(incoming.records?.[type]) ? incoming.records[type] : [];
+    for (const entry of incomingRecords) {
+      if (!entry || !isValidEntityId(entry.id) || !entry.value || typeof entry.value !== "object") continue;
+      if (!isValidVersion(entry.version)) continue;
+      const localVersion = versionMap(type)[entry.id];
+      const remoteVersion = entry.version;
+      const tombstone = metadata.tombstones[type][entry.id];
+      const shouldApplyRemote = compareVersions(remoteVersion, localVersion) > 0 &&
+        compareVersions(remoteVersion, tombstone) > 0;
+      if (shouldApplyRemote) {
+        local[entry.id] = clone(entry.value);
+        versionMap(type)[entry.id] = remoteVersion;
+        delete metadata.tombstones[type][entry.id];
+      }
+      if (type === "challenges" && (local[entry.id]?.completed || entry.value.completed)) {
+        const existing = local[entry.id] || {};
+        const completedDates = [existing.dateCompleted, entry.value.dateCompleted]
+          .filter((date) => typeof date === "string")
+          .sort();
+        const completionChanged = !existing.completed ||
+          (completedDates.length && existing.dateCompleted !== completedDates[0]);
+        if (completionChanged) {
+          local[entry.id] = {
+            ...existing,
+            completed: true,
+            dateCompleted: completedDates[0] || existing.dateCompleted || null,
+          };
+          versionMap(type)[entry.id] = nextVersion();
+        }
+      }
+    }
+
+    const tombstones = incoming.tombstones?.[type] || {};
+    for (const [id, remoteVersion] of Object.entries(tombstones)) {
+      if (!isValidVersion(remoteVersion)) continue;
+      const localVersion = versionMap(type)[id];
+      if (compareVersions(remoteVersion, metadata.tombstones[type][id]) <= 0 ||
+          compareVersions(remoteVersion, localVersion) <= 0) continue;
+      delete local[id];
+      metadata.tombstones[type][id] = remoteVersion;
+    }
+    return Object.values(local);
+  }
+
+  function mergeIncomingSnapshot(incoming, source) {
+    if (!incoming || incoming.kind !== "snapshot" || incoming.version !== 1 ||
+        typeof incoming.deviceId !== "string" || incoming.deviceId === metadata.deviceId) return false;
+    const encodedSize = JSON.stringify(incoming).length;
+    if (encodedSize > MAX_SYNC_BYTES) {
+      throw new Error("The other device sent more data than Questify can safely sync at once.");
+    }
+
+    const before = JSON.stringify({
+      shared: getSharedState(source),
+      xp: source.user.xp,
+      level: source.user.level,
+    });
+    for (const type of ENTITY_TYPES) {
+      const versions = incoming.versions?.[type] || {};
+      for (const [id, version] of Object.entries(versions)) {
+        if (!isValidEntityId(id)) continue;
+        if (isValidVersion(version)) metadata.clock = Math.max(metadata.clock, version.counter);
+      }
+      const tombstones = incoming.tombstones?.[type] || {};
+      for (const [id, version] of Object.entries(tombstones)) {
+        if (!isValidEntityId(id)) continue;
+        if (isValidVersion(version)) metadata.clock = Math.max(metadata.clock, version.counter);
+      }
+      source[type] = mergeVersionedRecords(type, incoming, source[type] || []);
+      for (const [id, version] of Object.entries(versions)) {
+        if (!isValidEntityId(id)) continue;
+        if (isValidVersion(version) && compareVersions(version, versionMap(type)[id]) > 0) {
+          versionMap(type)[id] = version;
+        }
+      }
+      for (const [id, version] of Object.entries(tombstones)) {
+        if (!isValidEntityId(id)) continue;
+        if (isValidVersion(version) && compareVersions(version, metadata.tombstones[type][id]) > 0) {
+          metadata.tombstones[type][id] = version;
+        }
+      }
+    }
+
+    for (const [habitId, dateMap] of Object.entries(incoming.checkins || {})) {
+      if (!isValidEntityId(habitId)) continue;
+      if (!metadata.checkins[habitId]) metadata.checkins[habitId] = {};
+      for (const [date, remote] of Object.entries(dateMap || {})) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+        const local = metadata.checkins[habitId][date];
+        if (!remote || !isValidVersion(remote.version) ||
+            compareVersions(remote.version, local?.version) <= 0) continue;
+        metadata.checkins[habitId][date] = { active: Boolean(remote.active), version: remote.version };
+        metadata.clock = Math.max(metadata.clock, remote.version?.counter || 0);
+      }
+    }
+    const habits = getRecordsById("habits", source.habits);
+    for (const [habitId, dateMap] of Object.entries(metadata.checkins)) {
+      if (!habits[habitId]) continue;
+      habits[habitId].completedDates = Object.entries(dateMap)
+        .filter(([, item]) => item.active)
+        .map(([date]) => date)
+        .sort();
+    }
+    source.habits = Object.values(habits);
+
+    for (const [eventId, amount] of Object.entries(incoming.xpEvents || {})) {
+      if (!/^(habit|challenge):[A-Za-z0-9:_-]{1,160}$/.test(eventId) ||
+          !Number.isFinite(amount) || amount < 0 || amount > 10000000) continue;
+      if (!Object.prototype.hasOwnProperty.call(metadata.xpEvents, eventId)) {
+        metadata.xpEvents[eventId] = amount;
+      }
+    }
+    for (const habit of source.habits) {
+      habit.xpAwardedDates = Object.keys(metadata.xpEvents)
+        .filter((id) => id.startsWith(`habit:${habit.id}:`))
+        .map((id) => id.slice(`habit:${habit.id}:`.length));
+    }
+    metadata.xpBaseline = Math.max(metadata.xpBaseline || 0, Number(incoming.xpBaseline) || 0);
+
+    for (const [field, remote] of Object.entries(incoming.profile || {})) {
+      if (!PROFILE_FIELDS.has(field) || !remote || !isValidVersion(remote.version)) continue;
+      remote.value = sanitizeProfileValue(field, remote.value);
+      const local = metadata.profile[field];
+      if (["isOnboarded", "hasSeenTour", "hasCompletedTour", "hasSeenFirstStepWelcome"].includes(field)) {
+        const value = Boolean(local?.value || remote.value);
+        metadata.profile[field] = {
+          value,
+          version: compareVersions(remote.version, local?.version) > 0 ? remote.version : local?.version,
+        };
+      } else if (compareVersions(remote.version, local?.version) > 0) {
+        metadata.profile[field] = clone(remote);
+      }
+      metadata.clock = Math.max(metadata.clock, remote.version.counter);
+    }
+    source.user = { ...source.user };
+    for (const [field, value] of Object.entries(metadata.profile)) {
+      if (value && Object.prototype.hasOwnProperty.call(value, "value")) {
+        source.user[field] = sanitizeProfileValue(field, value.value);
+        value.value = source.user[field];
+      }
+    }
+    metadata.badges = [...new Set([
+      ...metadata.badges,
+      ...(Array.isArray(incoming.badges) ? incoming.badges.filter((id) => typeof id === "string" && id.length <= 100) : []),
+    ])];
+    source.unlockedBadgeIds = [...new Set([...(source.unlockedBadgeIds || []), ...metadata.badges])];
+    source.user.xp = Math.max(0, metadata.xpBaseline || 0) + getXpEventTotal(metadata.xpEvents);
+    source.user.level = hooks.calculateLevel
+      ? hooks.calculateLevel(source.user.xp)
+      : Math.max(1, Math.floor(source.user.xp / 100) + 1);
+    for (const note of source.notes) {
+      note.title = typeof note.title === "string" ? note.title.slice(0, 80) : "Untitled note";
+      note.content = typeof note.content === "string" ? note.content.slice(0, 2000) : "";
+      note.contentHtml = typeof note.contentHtml === "string"
+        ? sanitizeIncomingNoteHtml(note.contentHtml)
+        : "";
+      note.screenshotDataUrl = typeof note.screenshotDataUrl === "string" &&
+        note.screenshotDataUrl.length <= 2 * 1024 * 1024 &&
+        /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(note.screenshotDataUrl)
+        ? note.screenshotDataUrl
+        : "";
+    }
+    metadata.baseline = createBaseline(getSharedState(source));
+    persistMetadata();
+    return before !== JSON.stringify({
+      shared: getSharedState(source),
+      xp: source.user.xp,
+      level: source.user.level,
+    });
+  }
+
+  function createSnapshot(source = hooks?.getState?.()) {
+    const shared = getSharedState(source);
+    const records = {};
+    for (const type of ENTITY_TYPES) {
+      records[type] = shared[type].map((value) => {
+        const id = getRecordId(type, value);
+        return { id, value, version: versionMap(type)[id] || makeVersion(0, metadata.deviceId) };
+      });
+    }
+    return {
+      kind: "snapshot",
+      version: 1,
+      deviceId: metadata.deviceId,
+      sentAt: Date.now(),
+      records,
+      versions: metadata.versions,
+      tombstones: metadata.tombstones,
+      checkins: metadata.checkins,
+      xpEvents: metadata.xpEvents,
+      xpBaseline: metadata.xpBaseline || 0,
+      profile: metadata.profile,
+      badges: metadata.badges,
+    };
+  }
+
+  function sendPayload(connection, value) {
+    if (!connection?.open) return;
+    const serialized = JSON.stringify(value);
+    if (serialized.length > MAX_SYNC_BYTES) {
+      setStatus("error", "This sync update exceeds the 10 MB safety limit. Remove large images or notes, then retry.");
+      return;
+    }
+    if (serialized.length <= CHUNK_BYTES) {
+      connection.send(value);
+      return;
+    }
+    const transferId = randomHex(8);
+    const total = Math.ceil(serialized.length / CHUNK_BYTES);
+    for (let index = 0; index < total; index += 1) {
+      connection.send({
+        kind: "chunk",
+        transferId,
+        index,
+        total,
+        data: serialized.slice(index * CHUNK_BYTES, (index + 1) * CHUNK_BYTES),
+      });
+    }
+  }
+
+  function sendSnapshot(connection) {
+    try {
+      sendPayload(connection, createSnapshot());
+    } catch (error) {
+      console.error("Could not prepare Questify sync data:", error);
+      setStatus("error", "Questify couldn't prepare this device's data for sync.");
+    }
+  }
+
+  function broadcastSnapshot() {
+    for (const connection of connections.values()) {
+      if (connection.open && connection._questifyPaired) sendSnapshot(connection);
+    }
+  }
+
+  function notifyUi() {
+    hooks?.onUiChange?.();
+  }
+
+  function setStatus(nextStatus, message = "") {
+    status = nextStatus;
+    statusMessage = message;
+    notifyUi();
+  }
+
+  function loadScript(url, globalName) {
+    if (global[globalName]) return Promise.resolve(global[globalName]);
+    if (scriptLoads.has(url)) return scriptLoads.get(url);
+    let promise;
+    promise = new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = url;
+      script.async = true;
+      script.referrerPolicy = "no-referrer";
+      script.onload = () => global[globalName]
+        ? resolve(global[globalName])
+        : reject(new Error("The sync library loaded without exposing its expected API."));
+      script.onerror = () => reject(new Error("Questify couldn't load a required sync library. Check your internet connection and retry."));
+      document.head.appendChild(script);
+    }).catch((error) => {
+      if (scriptLoads.get(url) === promise) scriptLoads.delete(url);
+      throw error;
+    });
+    scriptLoads.set(url, promise);
+    return promise;
+  }
+
+  function readOwner() {
+    try {
+      return JSON.parse(localStorage.getItem(OWNER_KEY) || "null");
+    } catch (error) {
+      console.error("Could not read the sync-tab lease:", error);
+      return null;
+    }
+  }
+
+  function writeOwner() {
+    try {
+      localStorage.setItem(OWNER_KEY, JSON.stringify({ tabId: TAB_ID, expiresAt: Date.now() + OWNER_LEASE_MS }));
+      return true;
+    } catch (error) {
+      console.error("Could not claim the sync-tab lease:", error);
+      setStatus("error", "Questify can't coordinate sync tabs because browser storage is unavailable.");
+      return false;
+    }
+  }
+
+  function claimSyncTab() {
+    const owner = readOwner();
+    if (owner && owner.tabId !== TAB_ID && owner.expiresAt > Date.now()) {
+      ownsSyncTab = false;
+      return false;
+    }
+    ownsSyncTab = writeOwner();
+    if (!ownsSyncTab) return false;
+    if (ownerHeartbeat) clearInterval(ownerHeartbeat);
+    ownerHeartbeat = setInterval(() => {
+      const current = readOwner();
+      if (current?.tabId !== TAB_ID) {
+        clearInterval(ownerHeartbeat);
+        ownerHeartbeat = null;
+        ownsSyncTab = false;
+        peer?.destroy();
+        peer = null;
+        setStatus("error", "Sync is active in another Questify tab. Close that tab or reopen this page to take over.");
+        return;
+      }
+      writeOwner();
+    }, OWNER_HEARTBEAT_MS);
+    return true;
+  }
+
+  function releaseSyncTab() {
+    if (ownerHeartbeat) clearInterval(ownerHeartbeat);
+    ownerHeartbeat = null;
+    if (ownsSyncTab && readOwner()?.tabId === TAB_ID) {
+      localStorage.removeItem(OWNER_KEY);
+    }
+    ownsSyncTab = false;
+    peer?.destroy();
+    peer = null;
+  }
+
+  function getPairedDevice(deviceId) {
+    return metadata.pairedDevices.find((item) => item.deviceId === deviceId);
+  }
+
+  function getDeviceName() {
+    const savedName = localStorage.getItem("questify_sync_device_name");
+    return savedName || "Questify device";
+  }
+
+  function saveDeviceName(name) {
+    const clean = String(name || "").trim().slice(0, 40);
+    if (!clean) throw new Error("Enter a name for this device.");
+    localStorage.setItem("questify_sync_device_name", clean);
+    return clean;
+  }
+
+  function upsertPairedDevice(device) {
+    const existing = getPairedDevice(device.deviceId);
+    if (existing) Object.assign(existing, device);
+    else metadata.pairedDevices.push(device);
+    persistMetadata();
+  }
+
+  function connectToKnownDevices() {
+    if (!peer || peer.destroyed) return;
+    for (const device of metadata.pairedDevices) {
+      if (device.peerId === metadata.deviceId || connections.has(device.deviceId)) continue;
+      const connection = peer.connect(device.peerId, { reliable: true });
+      setupConnection(connection, device);
+    }
+  }
+
+  function scheduleReconnect() {
+    if (reconnectTimeout) clearTimeout(reconnectTimeout);
+    reconnectTimeout = setTimeout(() => {
+      reconnectTimeout = null;
+      if (peer?.open) connectToKnownDevices();
+    }, 5000);
+  }
+
+  function startPeer() {
+    ensureMetadata();
+    if (peerReady) return peerReady;
+    peerReady = loadScript(PEERJS_URL, "Peer").then((PeerConstructor) => {
+      if (!claimSyncTab()) {
+        throw new Error("Another Questify tab is already handling this device's sync connection.");
+      }
+      setStatus("connecting", "Connecting to the PeerJS signaling service…");
+      peer = new PeerConstructor(metadata.deviceId, { debug: 0 });
+      peer.on("open", () => {
+        setStatus("ready", "Device is available for pairing.");
+        connectToKnownDevices();
+        if (inviteTokenFromUrl) startInviteConnection();
+      });
+      peer.on("connection", (connection) => setupConnection(connection, null));
+      peer.on("disconnected", () => {
+        setStatus("reconnecting", "Signaling connection lost. Reconnecting…");
+        peer?.reconnect();
+      });
+      peer.on("error", (error) => {
+        console.error("PeerJS device sync error:", error);
+        const description = error?.type === "unavailable-id"
+          ? "This device's sync connection is already active. Close the other Questify tab and retry."
+          : error?.type === "network"
+          ? "The signaling service is unreachable. Check your connection and retry."
+          : "Questify couldn't establish a device sync connection. Retry from this page.";
+        setStatus("error", description);
+        if (error?.type === "peer-unavailable") scheduleReconnect();
+      });
+      peer.on("close", () => {
+        peer = null;
+        setStatus("disconnected", "Device sync is disconnected.");
+      });
+      return new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => reject(new Error("The signaling service did not respond in time.")), 15000);
+        peer.once("open", () => {
+          clearTimeout(timeout);
+          resolve(peer);
+        });
+        peer.once("error", (error) => {
+          clearTimeout(timeout);
+          reject(error);
+        });
+      });
+    }).catch((error) => {
+      peerReady = null;
+      if (status !== "error") setStatus("error", error.message || "Questify couldn't start device sync.");
+      throw error;
+    });
+    return peerReady;
+  }
+
+  function startInviteConnection() {
+    if (!peer || !inviteTokenFromUrl) return;
+    if (!invitePeerId || invitePeerId.length > 100) {
+      setStatus("error", "This pairing link is incomplete. Ask the other device for a new QR code.");
+      inviteTokenFromUrl = null;
+      return;
+    }
+    setStatus("connecting", "Connecting to the device that created this QR code…");
+    inviteConnection = peer.connect(invitePeerId, { reliable: true });
+    setupConnection(inviteConnection, null);
+    inviteConnection.on("open", () => {
+      inviteConnection.send({
+        type: "pair-request",
+        token: inviteTokenFromUrl,
+        deviceId: metadata.deviceId,
+        deviceName: getDeviceName(),
+        pairingQrUrl,
+      });
+    });
+  }
+
+  function setupConnection(connection, knownDevice) {
+    if (!connection) return;
+    connection.on("open", () => {
+      const paired = knownDevice || metadata.pairedDevices.find((item) => item.peerId === connection.peer);
+      if (paired) {
+        connection._questifyPaired = true;
+        connection._questifyDeviceId = paired.deviceId;
+        connection.send({
+          type: "hello",
+          deviceId: metadata.deviceId,
+          deviceName: getDeviceName(),
+          sharedKey: paired.sharedKey,
+        });
+        setStatus("connected", "Connected. Changes sync directly between your devices.");
+        return;
+      }
+    });
+
+    connection.on("data", (data) => {
+      try {
+        if (data?.kind === "chunk") {
+          receiveChunk(connection, data);
+          return;
+        }
+        handleMessage(connection, data);
+      } catch (error) {
+        console.error("Questify rejected a device sync message:", error);
+        setStatus("error", error instanceof Error ? error.message : "A sync message could not be processed.");
+      }
+    });
+    connection.on("close", () => {
+      const deviceId = connection._questifyDeviceId;
+      if (deviceId) connections.delete(deviceId);
+      if (pendingRequest?.connection === connection) pendingRequest = null;
+      if (inviteConnection === connection) inviteConnection = null;
+      setStatus(metadata.pairedDevices.length ? "reconnecting" : "ready",
+        metadata.pairedDevices.length ? "A device disconnected. Questify will retry when it is available." : "Ready to pair a device.");
+      if (metadata.pairedDevices.length) {
+        scheduleReconnect();
+      }
+    });
+    connection.on("error", (error) => {
+      console.error("Questify device connection error:", error);
+      if (connection._questifyDeviceId) connections.delete(connection._questifyDeviceId);
+      setStatus("error", "A device connection failed. Questify will retry when it is available.");
+      scheduleReconnect();
+    });
+    if (knownDevice) {
+      connection._questifyDeviceId = knownDevice.deviceId;
+      connections.set(knownDevice.deviceId, connection);
+    }
+  }
+
+  function receiveChunk(connection, chunk) {
+    if (!Number.isSafeInteger(chunk.total) || chunk.total < 1 || chunk.total > 512 ||
+        !Number.isSafeInteger(chunk.index) || chunk.index < 0 || chunk.index >= chunk.total ||
+        typeof chunk.transferId !== "string" || typeof chunk.data !== "string") {
+      throw new Error("The other device sent an invalid sync data chunk.");
+    }
+    let buffer = chunkBuffers.get(chunk.transferId);
+    if (!buffer) {
+      buffer = { total: chunk.total, parts: new Array(chunk.total), size: 0, connection };
+      chunkBuffers.set(chunk.transferId, buffer);
+    }
+    if (buffer.total !== chunk.total || buffer.connection !== connection) {
+      chunkBuffers.delete(chunk.transferId);
+      throw new Error("The other device sent inconsistent sync data chunks.");
+    }
+    if (!buffer.parts[chunk.index]) {
+      buffer.parts[chunk.index] = chunk.data;
+      buffer.size += chunk.data.length;
+    }
+    if (buffer.size > MAX_SYNC_BYTES) {
+      chunkBuffers.delete(chunk.transferId);
+      throw new Error("The other device sent more data than Questify can safely sync at once.");
+    }
+    if (buffer.parts.every(Boolean)) {
+      chunkBuffers.delete(chunk.transferId);
+      handleMessage(connection, JSON.parse(buffer.parts.join("")));
+    }
+  }
+
+  function handleMessage(connection, message) {
+    if (!message || typeof message !== "object") return;
+    if (message.type === "pair-request") {
+      if (!pendingInvite || pendingInvite.expiresAt < Date.now() || message.token !== pendingInvite.token) {
+        connection.send({ type: "pair-rejected", reason: "This QR code has expired. Create a new one." });
+        connection.close();
+        return;
+      }
+      if (typeof message.deviceId !== "string" ||
+          message.deviceId !== connection.peer ||
+          message.deviceId.length > 100) {
+        connection.send({ type: "pair-rejected", reason: "The pairing device could not be verified." });
+        connection.close();
+        return;
+      }
+      pendingRequest = {
+        connection,
+        deviceId: message.deviceId,
+        deviceName: String(message.deviceName || "New device").slice(0, 40),
+        peerId: connection.peer,
+      };
+      setStatus("approval", `${pendingRequest.deviceName} wants to pair. Approve only if you scanned this device's QR code.`);
+      return;
+    }
+    if (message.type === "pair-approved" && connection === inviteConnection) {
+      if (typeof message.deviceId !== "string" ||
+          message.peerId !== message.deviceId ||
+          message.deviceId !== connection.peer ||
+          typeof message.sharedKey !== "string") {
+        throw new Error("The pairing response from the other device was invalid.");
+      }
+      inviteTokenFromUrl = null;
+      sessionStorage.removeItem("questify_sync_invite");
+      history.replaceState(history.state, "", `${window.location.pathname}${window.location.hash}`);
+      upsertPairedDevice({
+        deviceId: message.deviceId,
+        peerId: message.peerId,
+        name: String(message.deviceName || "Questify device").slice(0, 40),
+        sharedKey: message.sharedKey,
+        pairedAt: new Date().toISOString(),
+        lastSeenAt: new Date().toISOString(),
+      });
+      connection._questifyPaired = true;
+      connection._questifyDeviceId = message.deviceId;
+      connections.set(message.deviceId, connection);
+      connection.send({ type: "hello", deviceId: metadata.deviceId, sharedKey: message.sharedKey });
+      setStatus("connected", "Device paired. Your Questify progress is syncing now.");
+      sendSnapshot(connection);
+      return;
+    }
+    if (message.type === "pair-rejected") {
+      inviteTokenFromUrl = null;
+      sessionStorage.removeItem("questify_sync_invite");
+      history.replaceState(history.state, "", `${window.location.pathname}${window.location.hash}`);
+      setStatus("error", String(message.reason || "The pairing request was declined."));
+      connection.close();
+      return;
+    }
+    if (message.type === "hello") {
+      const device = getPairedDevice(message.deviceId);
+      if (!device || message.deviceId !== connection.peer ||
+          device.peerId !== connection.peer || device.sharedKey !== message.sharedKey) {
+        connection.close();
+        return;
+      }
+      connection._questifyPaired = true;
+      connection._questifyDeviceId = device.deviceId;
+      connections.set(device.deviceId, connection);
+      device.lastSeenAt = new Date().toISOString();
+      persistMetadata();
+      setStatus("connected", "Connected. Changes sync directly between your devices.");
+      sendSnapshot(connection);
+      return;
+    }
+    if (message.type === "snapshot" && connection._questifyPaired) {
+      if (message.deviceId !== connection._questifyDeviceId) {
+        throw new Error("The sync snapshot did not match the paired device.");
+      }
+      const changed = mergeIncomingSnapshot(message, hooks.getState());
+      const device = metadata.pairedDevices.find((item) => item.deviceId === connection._questifyDeviceId);
+      if (device) device.lastSeenAt = new Date().toISOString();
+      persistMetadata();
+      if (changed) {
+        hooks.applyMergedState();
+        broadcastSnapshot();
+      }
+      setStatus("connected", changed
+        ? "New progress received and merged."
+        : "Connected. Your devices are up to date.");
+      return;
+    }
+    if (message.type === "unpair") {
+      metadata.pairedDevices = metadata.pairedDevices.filter((item) => item.deviceId !== message.deviceId);
+      persistMetadata();
+      connection.close();
+    }
+  }
+
+  function initialize(options) {
+    hooks = options;
+    ensureMetadata();
+    const query = new URLSearchParams(window.location.search);
+    let invite = query.get("syncInvite");
+    if (invite) {
+      sessionStorage.setItem("questify_sync_invite", JSON.stringify({
+        token: invite,
+        peerId: query.get("syncPeer"),
+        expiresAt: Date.now() + 10 * 60 * 1000,
+      }));
+      invitePeerId = query.get("syncPeer");
+      history.replaceState(history.state, "", `${window.location.pathname}${window.location.hash}`);
+    } else {
+      try {
+        const savedInvite = JSON.parse(sessionStorage.getItem("questify_sync_invite") || "null");
+        if (savedInvite?.expiresAt > Date.now()) {
+          invite = savedInvite.token;
+          invitePeerId = savedInvite.peerId;
+        } else {
+          sessionStorage.removeItem("questify_sync_invite");
+        }
+      } catch (error) {
+        console.error("Could not restore the pending device pairing:", error);
+        sessionStorage.removeItem("questify_sync_invite");
+      }
+    }
+    inviteTokenFromUrl = invite;
+    seedMetadata(hooks.getState());
+    recordLocalChanges(hooks.getState());
+    if (metadata.pairedDevices.length || inviteTokenFromUrl) {
+      startPeer().catch(() => {});
+    }
+    window.addEventListener("pagehide", releaseSyncTab);
+  }
+
+  function shouldOpenSyncPage() {
+    return Boolean(inviteTokenFromUrl);
+  }
+
+  function onStateSaved(source) {
+    if (!hooks) return;
+    recordLocalChanges(source);
+  }
+
+  function onExternalStateLoaded(source) {
+    if (!hooks || !metadata?.baseline) return;
+    recordLocalChanges(source);
+  }
+
+  function createInvite() {
+    return startPeer().then(() => loadScript(QRCODE_URL, "QRCode")).then((QRCode) => {
+      if (!peer || !peer.open) throw new Error("The signaling service is not ready yet. Try again in a moment.");
+      const token = randomHex(24);
+      const expiresAt = Date.now() + 5 * 60 * 1000;
+      pendingInvite = { token, expiresAt };
+      const url = new URL(window.location.pathname, window.location.origin);
+      url.searchParams.set("syncInvite", token);
+      url.searchParams.set("syncPeer", metadata.deviceId);
+      const container = document.getElementById("sync-qr-code");
+      if (!container) throw new Error("The pairing QR code area is unavailable. Reopen Sync Devices and retry.");
+      pairingQrUrl = url.toString();
+      setStatus("ready", "QR code ready. Scan it with the other device's camera, then approve that device here.");
+      hooks.onUiChange?.();
+      requestAnimationFrame(() => renderQrCode(QRCode));
+      return true;
+    });
+  }
+
+  function renderQrCode(QRCode = global.QRCode) {
+    if (!pairingQrUrl || !QRCode) return;
+    const container = document.getElementById("sync-qr-code");
+    if (!container) return;
+    container.replaceChildren();
+    new QRCode(container, {
+      text: pairingQrUrl,
+      width: 240,
+      height: 240,
+      correctLevel: QRCode.CorrectLevel.M,
+    });
+    const link = document.getElementById("sync-pairing-url");
+    if (link) link.textContent = pairingQrUrl;
+  }
+
+  function approveRequest() {
+    if (!pendingRequest || !pendingInvite || pendingInvite.expiresAt < Date.now()) {
+      setStatus("error", "This pairing request has expired. Create a new QR code.");
+      return;
+    }
+    const request = pendingRequest;
+    const sharedKey = randomHex(32);
+    pendingInvite = null;
+    pendingRequest = null;
+    upsertPairedDevice({
+      deviceId: request.deviceId,
+      peerId: request.peerId,
+      name: request.deviceName,
+      sharedKey,
+      pairedAt: new Date().toISOString(),
+      lastSeenAt: new Date().toISOString(),
+    });
+    request.connection.send({
+      type: "pair-approved",
+      deviceId: metadata.deviceId,
+      peerId: metadata.deviceId,
+      deviceName: getDeviceName(),
+      sharedKey,
+    });
+    request.connection._questifyPaired = true;
+    request.connection._questifyDeviceId = request.deviceId;
+    connections.set(request.deviceId, request.connection);
+    status = "connected";
+    statusMessage = `${request.deviceName} is paired. Syncing progress…`;
+    sendSnapshot(request.connection);
+    notifyUi();
+  }
+
+  function rejectRequest() {
+    if (!pendingRequest) return;
+    pendingRequest.connection.send({ type: "pair-rejected", reason: "The pairing request was declined." });
+    pendingRequest.connection.close();
+    pendingRequest = null;
+    setStatus("ready", "Pairing declined. Your QR code remains available until it expires.");
+  }
+
+  function removeDevice(deviceId) {
+    const device = getPairedDevice(deviceId);
+    if (!device) return;
+    const connection = connections.get(deviceId);
+    if (connection?.open) {
+      connection.send({ type: "unpair", deviceId: metadata.deviceId });
+      connection.close();
+    }
+    connections.delete(deviceId);
+    metadata.pairedDevices = metadata.pairedDevices.filter((item) => item.deviceId !== deviceId);
+    persistMetadata();
+    setStatus(metadata.pairedDevices.length ? "reconnecting" : "ready",
+      "Device removed. Remove this device from its Questify Sync Devices page too if it remains listed.");
+  }
+
+  function forgetDevice() {
+    if (metadata) {
+      for (const connection of connections.values()) {
+        if (connection.open) {
+          connection.send({ type: "unpair", deviceId: metadata.deviceId });
+          connection.close();
+        }
+      }
+    }
+    connections.clear();
+    releaseSyncTab();
+    localStorage.removeItem(STORAGE_KEY);
+    localStorage.removeItem(OWNER_KEY);
+    localStorage.removeItem("questify_sync_device_name");
+    sessionStorage.removeItem("questify_sync_invite");
+    metadata = null;
+    peerReady = null;
+    pendingInvite = null;
+    pendingRequest = null;
+    inviteConnection = null;
+    inviteTokenFromUrl = null;
+    invitePeerId = null;
+    pairingQrUrl = "";
+    setStatus("idle", "This browser has been unpaired. Other devices keep their own saved progress.");
+  }
+
+  function retry() {
+    peerReady = null;
+    peer?.destroy();
+    peer = null;
+    startPeer().then(connectToKnownDevices).catch(() => {});
+  }
+
+  function getViewState() {
+    ensureMetadata();
+    return {
+      deviceName: getDeviceName(),
+      pairedDevices: metadata.pairedDevices,
+      status,
+      statusMessage,
+      pendingRequest: pendingRequest ? {
+        deviceName: pendingRequest.deviceName,
+        deviceId: pendingRequest.deviceId,
+      } : null,
+      inviteExpiresAt: pendingInvite?.expiresAt || null,
+      hasInvite: Boolean(inviteTokenFromUrl),
+      peerReady: Boolean(peer?.open),
+      diagnostics: {
+        deviceId: metadata.deviceId,
+        peerId: peer?.id || null,
+        invitePeerId,
+        inviteConnectionOpen: Boolean(inviteConnection?.open),
+        connectionCount: connections.size,
+      },
+    };
+  }
+
+  function renderPage() {
+    const view = getViewState();
+    const deviceRows = view.pairedDevices.length
+      ? view.pairedDevices.map((device) => `
+        <li class="device-sync__device">
+          <div class="device-sync__device-icon" aria-hidden="true">⌁</div>
+          <div class="device-sync__device-copy">
+            <strong>${escapeHTML(device.name || "Questify device")}</strong>
+            <span>${device.lastSeenAt ? `Last connected ${escapeHTML(new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(device.lastSeenAt)))}` : "Waiting for this device"}</span>
+          </div>
+          <span class="device-sync__connection ${connections.get(device.deviceId)?.open ? "is-connected" : ""}">${connections.get(device.deviceId)?.open ? "Connected" : "Offline"}</span>
+          <button type="button" class="btn-secondary btn-sm" data-sync-remove="${escapeAttribute(device.deviceId)}">Remove</button>
+        </li>
+      `).join("")
+      : `<li class="device-sync__empty">No other devices are paired yet.</li>`;
+
+    return `
+      <section class="device-sync" aria-labelledby="device-sync-title">
+        <header class="device-sync__header">
+          <div>
+            <p class="dashboard-section__eyebrow">YOUR PROGRESS, ON YOUR DEVICES</p>
+            <h2 id="device-sync-title">Sync Devices</h2>
+            <p>Pair your phone and computer once. When both are online, Questify shares your habits, check-ins, challenges, saved notes, and progress directly between them.</p>
+          </div>
+          <span class="device-sync__status" data-state="${escapeAttribute(view.status)}">
+            <span aria-hidden="true"></span>${escapeHTML(view.status === "connected" ? "Connected" : view.status === "approval" ? "Approval needed" : view.status === "error" ? "Needs attention" : view.status === "reconnecting" ? "Reconnecting" : view.status === "connecting" ? "Connecting" : "Ready")}
+          </span>
+        </header>
+
+        ${view.statusMessage ? `<p class="device-sync__message ${view.status === "error" ? "is-error" : ""}" role="status" aria-live="polite">${escapeHTML(view.statusMessage)}</p>` : ""}
+
+        ${view.hasInvite ? `
+          <section class="card device-sync__join" aria-labelledby="device-sync-join-title">
+            <div class="device-sync__step">01</div>
+            <div>
+              <p class="dashboard-section__eyebrow">PAIRING REQUEST</p>
+              <h3 id="device-sync-join-title">Connecting to your other device</h3>
+              <p>Keep this page open while the device that displayed the QR code approves the connection.</p>
+            </div>
+          </section>
+        ` : ""}
+
+        ${view.pendingRequest ? `
+          <section class="card device-sync__approval" aria-labelledby="device-sync-approval-title">
+            <div class="device-sync__step">!</div>
+            <div class="device-sync__approval-copy">
+              <p class="dashboard-section__eyebrow">CHECK BEFORE APPROVING</p>
+              <h3 id="device-sync-approval-title">${escapeHTML(view.pendingRequest.deviceName)} wants to pair</h3>
+              <p>Only approve if you are pairing your own device. This allows its Questify data to sync with this browser.</p>
+            </div>
+            <div class="device-sync__actions">
+              <button type="button" class="btn" data-sync-action="approve">Approve device</button>
+              <button type="button" class="btn-secondary" data-sync-action="reject">Decline</button>
+            </div>
+          </section>
+        ` : ""}
+
+        <div class="device-sync__grid">
+          <section class="card device-sync__pair-card" aria-labelledby="device-sync-pair-title">
+            <div class="device-sync__card-heading">
+              <div class="device-sync__step">01</div>
+              <div>
+                <p class="dashboard-section__eyebrow">ADD A DEVICE</p>
+                <h3 id="device-sync-pair-title">${view.pairedDevices.length ? "Pair another device" : "Start with your other device"}</h3>
+              </div>
+            </div>
+            <p>Display a temporary QR code here, then scan it with the other device's camera. No camera access is needed by Questify.</p>
+            <label class="device-sync__label" for="sync-device-name">Name this device</label>
+            <div class="device-sync__name-row">
+              <input id="sync-device-name" type="text" maxlength="40" value="${escapeAttribute(view.deviceName)}" autocomplete="off">
+              <button type="button" class="btn-secondary btn-sm" data-sync-action="save-name">Save name</button>
+            </div>
+            <button type="button" class="btn device-sync__create" data-sync-action="create-qr">Create pairing QR code</button>
+            <div class="device-sync__qr-wrap">
+              <div id="sync-qr-code" class="device-sync__qr" aria-label="Temporary device pairing QR code"></div>
+              <p class="text-muted">QR codes expire after five minutes and pair only after you approve the other device.</p>
+              <details>
+                <summary>Can't scan the QR code?</summary>
+                <p>Open the QR code's link on the other device. Avoid sharing it with anyone else.</p>
+                <code id="sync-pairing-url"></code>
+              </details>
+            </div>
+          </section>
+
+          <section class="card device-sync__devices-card" aria-labelledby="device-sync-devices-title">
+            <div class="device-sync__card-heading">
+              <div class="device-sync__step">02</div>
+              <div>
+                <p class="dashboard-section__eyebrow">YOUR DEVICE NETWORK</p>
+                <h3 id="device-sync-devices-title">Paired devices</h3>
+              </div>
+            </div>
+            <ul class="device-sync__device-list">${deviceRows}</ul>
+            <button type="button" class="btn-secondary btn-sm" data-sync-action="retry">Reconnect devices</button>
+          </section>
+        </div>
+
+        <section class="device-sync__footnote" aria-label="Sync behavior">
+          <strong>How it works</strong>
+          <p>Questify keeps your data on your devices and transfers updates directly between connected browsers. A signaling service helps devices find each other; it does not store your Questify progress. Offline changes stay on their original device until the devices reconnect. Theme, notification, and navigation preferences remain local to each device.</p>
+        </section>
+      </section>
+    `;
+  }
+
+  function attachHandlers() {
+    if (pairingQrUrl && global.QRCode) renderQrCode();
+    document.querySelectorAll("[data-sync-action]").forEach((button) => {
+      button.addEventListener("click", async () => {
+        const action = button.dataset.syncAction;
+        try {
+          if (action === "create-qr") {
+            button.disabled = true;
+            await createInvite();
+          } else if (action === "approve") {
+            approveRequest();
+          } else if (action === "reject") {
+            rejectRequest();
+          } else if (action === "retry") {
+            retry();
+          } else if (action === "save-name") {
+            saveDeviceName(document.getElementById("sync-device-name")?.value);
+            setStatus(status, "This device name is saved.");
+          }
+        } catch (error) {
+          console.error("Device sync action failed:", error);
+          setStatus("error", error instanceof Error ? error.message : "Questify couldn't complete that sync action.");
+        } finally {
+          button.disabled = false;
+        }
+      });
+    });
+    document.querySelectorAll("[data-sync-remove]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const device = getPairedDevice(button.dataset.syncRemove);
+        if (!device || !window.confirm(`Remove ${device.name || "this device"} from sync?`)) return;
+        removeDevice(device.deviceId);
+      });
+    });
+  }
+
+  global.DeviceSync = {
+    initialize,
+    shouldOpenSyncPage,
+    onStateSaved,
+    onExternalStateLoaded,
+    renderPage,
+    attachHandlers,
+    getViewState,
+    forgetDevice,
+  };
+})();

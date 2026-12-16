@@ -50,7 +50,7 @@ function syncAppFloatingWidgetNote() {
 // State: single source of truth
 // -------------------------------------
 const STORAGE_KEY = "questify_state";
-const LEGAL_POLICY_VERSION = "1.1";
+const LEGAL_POLICY_VERSION = "1.2";
 const initialUrlParams = new URLSearchParams(window.location.search);
 const isLockInFocusWindow = initialUrlParams.get("focus") === "lockin";
 const stickyNoteWindowId = initialUrlParams.get("note");
@@ -244,11 +244,37 @@ function saveState() {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     window.__questifyState = state;
+    try {
+      window.DeviceSync?.onStateSaved(state);
+    } catch (syncError) {
+      console.error("Could not update the device sync record:", syncError);
+    }
     lockInStateChannel?.postMessage({ type: "state-updated" });
     return true;
   } catch (err) {
     console.error("Failed to save state:", err);
     return false;
+  }
+}
+
+function initializeDeviceSync() {
+  if (!isOnboarded() || !isCurrentPolicyAccepted() || !window.DeviceSync) return;
+  try {
+    window.DeviceSync.initialize({
+      getState: () => state,
+      calculateLevel,
+      applyMergedState: () => {
+        checkBadges({ skipSave: true });
+        saveState();
+        applyTheme();
+        if (currentView && currentView !== "login" && currentView !== "consent") renderView();
+      },
+      onUiChange: () => {
+        if (currentView === "sync") renderView();
+      },
+    });
+  } catch (error) {
+    console.error("Could not initialize device sync:", error);
   }
 }
 
@@ -486,6 +512,7 @@ function handleLockInStateSync() {
     "input:not([type='button']):not([type='submit']), textarea, select, [contenteditable='true']"
   );
   loadState();
+  window.DeviceSync?.onExternalStateLoaded(state);
   window.__questifyState = state;
   applyTheme();
   const sessionChanged = previousSignature !== getLockInSyncSignature();
@@ -601,6 +628,7 @@ function completeOnboarding(name) {
   state.user.name = name.trim();
   state.user.isOnboarded = true;
   saveState();
+  initializeDeviceSync();
 }
 
 function acceptCurrentPolicies() {
@@ -610,10 +638,14 @@ function acceptCurrentPolicies() {
   };
   saveState();
   loadAnalyticsAfterConsent();
-  navigateTo(isOnboarded() ? "dashboard" : "login");
+  initializeDeviceSync();
+  navigateTo(isOnboarded()
+    ? (window.DeviceSync?.shouldOpenSyncPage() ? "sync" : "dashboard")
+    : "login");
 }
 
 function logout() {
+  window.DeviceSync?.forgetDevice();
   const legalAcceptance = state.legalAcceptance;
   state = getDefaultState();
   state.legalAcceptance = legalAcceptance;
@@ -697,6 +729,7 @@ function getReminderPermissionMessage() {
 // Reset all data
 // -------------------------------------
 function resetAllData() {
+  window.DeviceSync?.forgetDevice();
   const nameBackup = state.user.name;
   const legalAcceptance = state.legalAcceptance;
   state = getDefaultState();
@@ -1101,7 +1134,8 @@ function getHabitCategoryCompletionCounts(s = state) {
 // Challenges: state functions
 // -------------------------------------
 function generateId() {
-  return `${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+  if (typeof window.crypto?.randomUUID === "function") return window.crypto.randomUUID();
+  return `${Date.now()}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
 }
 
 function addChallenge(
@@ -8564,7 +8598,7 @@ const views = {
         <img src="logo.svg" alt="Questify" class="consent-logo" width="64" height="64">
         <p class="dashboard-section__eyebrow">ONE LAST STEP</p>
         <h1 id="consent-title">Your data. Your choice.</h1>
-        <p class="text-muted consent-intro">Your progress stays in this browser. Analytics loads only after you agree. Review the policies, then continue when you're ready.</p>
+        <p class="text-muted consent-intro">Your progress stays in this browser unless you explicitly pair devices. Analytics loads only after you agree. Review the policies, then continue when you're ready.</p>
         <div class="consent-document-links">
           <a class="consent-document-link" href="privacy.html" target="_blank" rel="noopener">
             <span><strong>Privacy Policy</strong><small>What stays on your device and what analytics may process</small></span><span aria-hidden="true">↗</span>
@@ -8602,7 +8636,7 @@ const views = {
         </ol>
         <div class="login-hero__trust">
           <span aria-hidden="true">🔒</span>
-          <span>No sign-up. Your progress stays in this browser.</span>
+          <span>No sign-up. Your progress stays here unless you pair another device.</span>
         </div>
         <a class="login-hero__about" href="about.html" target="_blank" rel="noopener">What is Questify? <span aria-hidden="true">↗</span></a>
       </div>
@@ -8631,6 +8665,7 @@ const views = {
     </section>
   `,
   notes: () => renderStickyNotesPage(),
+  sync: () => window.DeviceSync?.renderPage() || `<section class="device-sync"><h2>Sync Devices</h2><p>Device sync is unavailable in this browser.</p></section>`,
   lockin: () => `
     <section class="view-heading">
       <div>
@@ -9416,7 +9451,7 @@ const views = {
       <div class="settings-row settings-data-loss-card__row">
         <div>
           <div>Reset All Data</div>
-          <div class="text-muted">Erases habits, challenges, XP, badges, and streak. Your name is kept.</div>
+          <div class="text-muted">Erases this browser's habits, challenges, XP, badges, and streak. Your name is kept; other paired devices keep their data.</div>
         </div>
         ${
           !isConfirmingReset
@@ -9429,7 +9464,7 @@ const views = {
           ? `
         <div class="confirm-inline" role="alertdialog" aria-labelledby="reset-data-confirm-title">
           <strong id="reset-data-confirm-title">Reset all Questify data?</strong>
-          <p>This permanently removes your habits, challenges, notes, XP, badges, and streak. Export a backup first if you may want this data later.</p>
+          <p>This removes progress from this browser and unpairs it from your other devices. Their saved data stays unchanged. Export a backup first if you may want this data later.</p>
           <button type="button" class="btn-secondary btn-sm" data-export-before-loss>Export backup</button>
           <button type="button" id="confirm-reset-btn" class="btn-danger btn-sm">Reset without export</button>
           <button type="button" id="cancel-reset-btn" class="btn-secondary btn-sm">Cancel</button>
@@ -9450,6 +9485,7 @@ const views = {
       ${isConfirmingLogout ? `
         <div class="confirm-inline" role="alertdialog" aria-labelledby="logout-confirm-title">
           <strong id="logout-confirm-title">Export your data before logging out?</strong>
+          <p>Logging out unpairs this browser. Other paired devices keep their saved progress.</p>
           <p>Your data is stored only in this browser. Logging out clears it from this device. Export first if you want to keep it or move it elsewhere.</p>
           <button type="button" class="btn-secondary btn-sm" data-export-before-loss>Export backup</button>
           <button type="button" class="btn-danger btn-sm" data-loss-confirm="logout">Log out without export</button>
@@ -12210,6 +12246,10 @@ function renderView() {
     attachStickyNotesHandlers();
   }
 
+  if (currentView === "sync") {
+    window.DeviceSync?.attachHandlers();
+  }
+
   if (getActiveLockIn() && !lockInIntervalId) startLockInTicker();
 
   if (isTourActive) {
@@ -12244,7 +12284,7 @@ function updateActiveNavButton() {
       btn.removeAttribute("aria-current");
     }
   });
-  const activeMoreView = ["challenges", "badges", "notes", "profile", "settings"].includes(currentView);
+  const activeMoreView = ["challenges", "badges", "notes", "profile", "settings", "sync"].includes(currentView);
   const moreToggle = document.getElementById("nav-more-toggle");
   const nav = moreToggle?.closest(".app-nav");
   const secondaryNav = nav?.querySelector(".app-nav-secondary");
@@ -12434,6 +12474,7 @@ function init() {
     return;
   }
 
+  initializeDeviceSync();
   loadAnalyticsAfterConsent();
   checkBadges();
 
@@ -12444,7 +12485,9 @@ function init() {
   }
 
   const hashView = window.location.hash.replace("#", "");
-  const startingView = getActiveLockIn()?.wasInterrupted
+  const startingView = window.DeviceSync?.shouldOpenSyncPage()
+    ? "sync"
+    : getActiveLockIn()?.wasInterrupted
     ? "lockin"
     : isStickyNoteWindow
     ? "notes"
