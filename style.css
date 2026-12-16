@@ -4715,16 +4715,30 @@ p, span {
 }
 
 .week-comparison-delta {
-  font-weight: 600;
+  display: inline-flex;
+  width: fit-content;
+  max-width: 100%;
+  align-items: center;
+  padding: 0.38rem 0.65rem;
+  border: 1px solid color-mix(in srgb, var(--color-border-glass) 75%, transparent);
+  border-radius: 999px;
   color: var(--color-text-muted);
+  background: color-mix(in srgb, var(--color-surface-alt) 70%, transparent);
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1.35;
 }
 
 .week-comparison-delta.is-up {
   color: var(--color-success);
+  border-color: color-mix(in srgb, var(--color-success) 30%, var(--color-border-glass));
+  background: color-mix(in srgb, var(--color-success) 9%, var(--color-surface-alt));
 }
 
 .week-comparison-delta.is-down {
-  color: var(--color-danger);
+  color: color-mix(in srgb, var(--color-danger) 72%, var(--color-text));
+  border-color: color-mix(in srgb, var(--color-danger) 28%, var(--color-border-glass));
+  background: color-mix(in srgb, var(--color-danger) 8%, var(--color-surface-alt));
 }
 
 .quick-add-form {
@@ -5460,7 +5474,7 @@ a:focus-visible,
   letter-spacing: 0.06em;
 }
 
-/* HyDev's mark uses near-white lettering, so it needs a background that
+/* Hydev's mark uses near-white lettering, so it needs a background that
    stays dark regardless of the active theme - a fixed (non-themed) chip
    rather than var(--color-surface), which turns white in light mode. */
 .app-footer__logo-wrapper {
@@ -19416,5 +19430,11 @@ body.nav-layout-sidebar.is-nav-collapsed .app-header .nav-label {
   body.nav-layout-sidebar .app-nav,
   body.nav-layout-sidebar .sidebar-collapse-btn {
     transition: none;
+  }
+}
+
+@media (min-width: 768px) {
+  body.nav-layout-sidebar.is-nav-collapsed .app-header {
+    overflow-x: hidden;
   }
 }

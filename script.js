@@ -19,7 +19,6 @@
 
 const appRoot = document.getElementById("app");
 const mainEl = document.querySelector(".app-main");
-const navButtons = document.querySelectorAll(".app-nav__btn[data-view]");
 let dashboardFabPosition = null;
 
 if (!appRoot || !mainEl) {
@@ -1530,35 +1529,17 @@ function getHabitStreakStats(habit, today = getTodayDateString()) {
 }
 
 function getHabitCompletionRate(habits, startDate, endDate) {
-  let expected = 0;
-  let completed = 0;
-  const today = getTodayDateString();
-  const effectiveEnd = endDate > today ? today : endDate;
-  if (effectiveEnd < startDate) return { expected, completed, percent: 0 };
-
-  habits.forEach((habit) => {
-    let cursor = getHabitFirstEligibleDate(habit, startDate);
-    while (cursor <= effectiveEnd) {
-      expected += 1;
-      if (Array.isArray(habit.completedDates) && habit.completedDates.includes(cursor)) completed += 1;
-      cursor = addDaysToDateString(cursor, 1);
-    }
-  });
-  return { expected, completed, percent: getPrecisePercentage(completed, expected) };
+  return getFixedHabitPeriodCompletionRate(habits, startDate, endDate);
 }
 
 function getFixedHabitPeriodCompletionRate(habits, startDate, endDate) {
-  const effectiveEnd = endDate <= getTodayDateString() ? endDate : getTodayDateString();
-  if (effectiveEnd < startDate) return { expected: 0, completed: 0, percent: 0 };
-
-  let expected = 0;
+  if (endDate < startDate) return { expected: 0, completed: 0, percent: 0 };
+  const days = getDaysBetween(startDate, endDate) + 1;
+  const expected = days * habits.length;
   let completed = 0;
   habits.forEach((habit) => {
-    const firstDate = getHabitFirstEligibleDate(habit, startDate);
-    for (let cursor = firstDate; cursor <= effectiveEnd; cursor = addDaysToDateString(cursor, 1)) {
-      expected += 1;
-      if (Array.isArray(habit.completedDates) && habit.completedDates.includes(cursor)) completed += 1;
-    }
+    const completedDates = new Set(Array.isArray(habit.completedDates) ? habit.completedDates : []);
+    completed += [...completedDates].filter((date) => date >= startDate && date <= endDate).length;
   });
 
   return { expected, completed, percent: getPrecisePercentage(completed, expected) };
@@ -1572,6 +1553,13 @@ function getPrecisePercentage(numerator, denominator) {
     : 0;
   if (count === total) return 100;
   return Math.floor((count * 10000) / total) / 100;
+}
+
+function getRelativeCompletionChange(current, previous) {
+  const currentRate = current.expected > 0 ? current.completed / current.expected : 0;
+  const previousRate = previous.expected > 0 ? previous.completed / previous.expected : 0;
+  if (previousRate === 0) return currentRate === 0 ? 0 : null;
+  return ((currentRate - previousRate) / previousRate) * 100;
 }
 
 function formatPercentage(percent) {
@@ -1666,30 +1654,19 @@ function getHabitAnalytics(period = "week", referenceDate = new Date(`${getToday
     endDate = `${selectedYear}-12-31`;
   }
 
-  const effectiveEndDate = endDate > today ? today : endDate;
-  const periodHasStarted = startDate <= today;
-  const rate = !periodHasStarted
-    ? { expected: 0, completed: 0, percent: 0 }
-    : period === "day"
-    ? getHabitCompletionRate(activeHabits, startDate, effectiveEndDate)
-    : getFixedHabitPeriodCompletionRate(activeHabits, startDate, endDate);
+  const rate = getFixedHabitPeriodCompletionRate(activeHabits, startDate, endDate);
   const percent = rate.percent;
   const completedHabits = activeHabits.filter((habit) =>
-    (habit.completedDates || []).some((date) => date >= startDate && date <= effectiveEndDate)
+    (habit.completedDates || []).some((date) => date >= startDate && date <= endDate)
   );
   const missedHabits = activeHabits.filter((habit) => {
-    const from = getHabitFirstEligibleDate(habit, startDate);
-    for (let cursor = from; cursor <= effectiveEndDate; cursor = addDaysToDateString(cursor, 1)) {
+    for (let cursor = startDate; cursor <= endDate; cursor = addDaysToDateString(cursor, 1)) {
       if (!(habit.completedDates || []).includes(cursor)) return true;
     }
     return false;
   });
   const consistency = activeHabits.map((habit) => {
-    const habitRate = !periodHasStarted
-      ? { expected: 0, completed: 0, percent: 0 }
-      : period === "day"
-      ? getHabitCompletionRate([habit], startDate, effectiveEndDate)
-      : getFixedHabitPeriodCompletionRate([habit], startDate, endDate);
+    const habitRate = getFixedHabitPeriodCompletionRate([habit], startDate, endDate);
     return { habit, ...habitRate, ...getHabitStreakStats(habit, today) };
   }).sort((a, b) => b.percent - a.percent || b.current - a.current);
 
@@ -1705,9 +1682,7 @@ function getHabitAnalytics(period = "week", referenceDate = new Date(`${getToday
     const date = period === "day"
       ? selectedDate
       : addDaysToDateString(pointsStartDate, index);
-    const dayRate = date > today
-      ? { expected: 0, completed: 0, percent: 0 }
-      : getFixedHabitPeriodCompletionRate(activeHabits, date, date);
+    const dayRate = getFixedHabitPeriodCompletionRate(activeHabits, date, date);
     const dayDate = new Date(`${date}T00:00:00`);
     return {
       date,
@@ -1724,7 +1699,7 @@ function getHabitAnalytics(period = "week", referenceDate = new Date(`${getToday
         day: "numeric",
         year: "numeric",
       }).format(dayDate),
-      percent: date > today ? null : dayRate.expected ? dayRate.percent : null,
+      percent: dayRate.percent,
       completed: dayRate.completed,
       expected: dayRate.expected,
       isFuture: date > today,
@@ -1736,56 +1711,38 @@ function getHabitAnalytics(period = "week", referenceDate = new Date(`${getToday
         const monthStart = `${selectedYear}-${String(monthIndex + 1).padStart(2, "0")}-01`;
         const monthEnd = `${selectedYear}-${String(monthIndex + 1).padStart(2, "0")}-${String(new Date(selectedYear, monthIndex + 1, 0).getDate()).padStart(2, "0")}`;
         const isFuture = monthStart > today;
-        const monthThrough = monthEnd > today ? today : monthEnd;
-        const monthRate = isFuture
-          ? { expected: 0, completed: 0, percent: 0 }
-          : getFixedHabitPeriodCompletionRate(activeHabits, monthStart, monthThrough);
+        const monthRate = getFixedHabitPeriodCompletionRate(activeHabits, monthStart, monthEnd);
         return {
           label: new Intl.DateTimeFormat(undefined, { month: "long" }).format(monthStartDate),
           shortLabel: new Intl.DateTimeFormat(undefined, { month: "short" }).format(monthStartDate),
           dateKey: monthStart.slice(0, 7),
           completed: monthRate.completed,
           expected: monthRate.expected,
-          percent: isFuture || !monthRate.expected ? null : monthRate.percent,
+          percent: monthRate.percent,
           isCurrent: monthStart.slice(0, 7) === selectedDate.slice(0, 7),
           isFuture,
         };
       })
     : [];
 
-  const selectedDayHabits = activeHabits.filter((habit) => isHabitEligibleOnDate(habit, selectedDate));
+  const selectedDayHabits = activeHabits;
   const selectedDayCompleted = selectedDayHabits.filter((habit) =>
     (habit.completedDates || []).includes(selectedDate)
   );
   const selectedMonthEnd = `${selectedDate.slice(0, 7)}-${String(new Date(selectedYear, selectedMonth + 1, 0).getDate()).padStart(2, "0")}`;
-  const selectedMonthThrough = selectedMonthEnd > today ? today : selectedMonthEnd;
   const selectedMonthStart = `${selectedDate.slice(0, 7)}-01`;
-  const selectedMonthRate = selectedMonthStart > today
-    ? null
-    : getFixedHabitPeriodCompletionRate(activeHabits, selectedMonthStart, selectedMonthThrough);
-  const selectedMonthPercent = selectedMonthRate && selectedMonthRate.expected
-    ? selectedMonthRate.percent
-    : null;
+  const selectedMonthRate = getFixedHabitPeriodCompletionRate(activeHabits, selectedMonthStart, selectedMonthEnd);
   const previousMonthDate = new Date(selectedYear, selectedMonth - 1, 1);
   const previousMonthStart = `${previousMonthDate.getFullYear()}-${String(previousMonthDate.getMonth() + 1).padStart(2, "0")}-01`;
-  const previousMonthEndDay = Math.min(
-    new Date(selectedMonthThrough > today ? today : selectedMonthThrough).getDate(),
-    new Date(previousMonthDate.getFullYear(), previousMonthDate.getMonth() + 1, 0).getDate()
-  );
-  const previousMonthEnd = `${previousMonthStart.slice(0, 7)}-${String(previousMonthEndDay).padStart(2, "0")}`;
-  const previousMonthRate = previousMonthStart > today
-    ? null
-    : getFixedHabitPeriodCompletionRate(activeHabits, previousMonthStart, previousMonthEnd);
-  const previousMonthPercent = previousMonthRate && previousMonthRate.expected
-    ? previousMonthRate.percent
-    : null;
+  const previousMonthEnd = `${previousMonthStart.slice(0, 7)}-${String(new Date(previousMonthDate.getFullYear(), previousMonthDate.getMonth() + 1, 0).getDate()).padStart(2, "0")}`;
+  const previousMonthRate = getFixedHabitPeriodCompletionRate(activeHabits, previousMonthStart, previousMonthEnd);
   const overallStreak = getOverallHabitStreakStats(state, today);
   let bestPerformingDay = null;
   if (period === "month") {
     const weekdayTotals = Array.from({ length: 7 }, (_, weekday) => {
       let completed = 0;
       let expected = 0;
-      for (let cursor = startDate; cursor <= effectiveEndDate; cursor = addDaysToDateString(cursor, 1)) {
+      for (let cursor = startDate; cursor <= endDate; cursor = addDaysToDateString(cursor, 1)) {
         if (new Date(`${cursor}T00:00:00`).getDay() !== weekday) continue;
         const dayRate = getFixedHabitPeriodCompletionRate(activeHabits, cursor, cursor);
         completed += dayRate.completed;
@@ -1802,11 +1759,11 @@ function getHabitAnalytics(period = "week", referenceDate = new Date(`${getToday
   return {
     period,
     startDate,
-    endDate: period === "week" ? endDate : effectiveEndDate,
+    endDate,
     percent,
     completed: rate.completed,
     expected: rate.expected,
-    hasData: rate.expected > 0,
+    hasData: true,
     activeCount: activeHabits.length,
     totalCount: (state.habits || []).length,
     completedHabitCount: completedHabits.length,
@@ -1819,9 +1776,7 @@ function getHabitAnalytics(period = "week", referenceDate = new Date(`${getToday
     yearlyMonths,
     consistentHabits: consistency.slice(0, 3),
     missedHabits,
-    monthlyDelta: previousMonthPercent !== null && selectedMonthPercent !== null
-      ? selectedMonthPercent - previousMonthPercent
-      : null,
+    monthlyChange: getRelativeCompletionChange(selectedMonthRate, previousMonthRate),
     bestPerformingDay,
   };
 }
@@ -3988,16 +3943,14 @@ function shiftDateByPeriod(date, period, offset) {
 function getCalendarActivityForMonth(year, month) {
   const daysInMonth = new Date(year, month + 1, 0).getDate();
   const activityByDate = new Map();
+  const activeHabits = getActiveHabits();
   for (let day = 1; day <= daysInMonth; day++) {
     const dateStr = `${year}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-    const eligibleHabits = getActiveHabits().filter((habit) => isHabitEligibleOnDate(habit, dateStr));
-    const eligibleIds = new Set(eligibleHabits.map((habit) => habit.id));
-    const completedHabits = getHabitCompletionsForDate(dateStr)
-      .filter((habit) => eligibleIds.has(habit.id));
+    const completedHabits = getHabitCompletionsForDate(dateStr);
     activityByDate.set(dateStr, {
       count: completedHabits.length,
       habitCount: completedHabits.length,
-      habitTotal: eligibleHabits.length,
+      habitTotal: activeHabits.length,
     });
   }
 
@@ -4006,18 +3959,14 @@ function getCalendarActivityForMonth(year, month) {
 
 function getCalendarMonthSummary(year, month) {
   const activityByDate = getCalendarActivityForMonth(year, month);
-  const today = getTodayDateString();
   const monthStart = `${year}-${String(month + 1).padStart(2, "0")}-01`;
   const monthEnd = `${year}-${String(month + 1).padStart(2, "0")}-${String(new Date(year, month + 1, 0).getDate()).padStart(2, "0")}`;
-  const effectiveEnd = monthEnd > today ? today : monthEnd;
-  const completionRate = monthStart > today
-    ? { expected: 0, completed: 0, percent: 0 }
-    : getFixedHabitPeriodCompletionRate(getActiveHabits(), monthStart, effectiveEnd);
+  const completionRate = getFixedHabitPeriodCompletionRate(getActiveHabits(), monthStart, monthEnd);
   let daysWithActivity = 0;
   let currentRun = 0;
   let bestRun = 0;
   let bestDay = null;
-  const trackedDates = [...activityByDate.keys()].filter((dateStr) => dateStr <= today);
+  const trackedDates = [...activityByDate.keys()];
 
   trackedDates.forEach((dateStr) => {
     const activity = activityByDate.get(dateStr);
@@ -4037,7 +3986,7 @@ function getCalendarMonthSummary(year, month) {
   return {
     habitCheckIns: completionRate.completed,
     expectedCheckIns: completionRate.expected,
-    completionPercent: completionRate.expected ? completionRate.percent : null,
+    completionPercent: completionRate.percent,
     totalDays: getTotalDaysInActivityPeriod("month", new Date(year, month, 1)),
     daysWithActivity,
     bestRun,
@@ -4084,9 +4033,7 @@ function getCalendarGridData(year, month) {
       count: activity.count,
       habitCount: activity.habitCount,
       habitTotal: activity.habitTotal,
-      habitPercent: dateStr > todayStr || !activity.habitTotal
-        ? null
-        : getPrecisePercentage(activity.habitCount, activity.habitTotal),
+      habitPercent: getPrecisePercentage(activity.habitCount, activity.habitTotal),
       isToday: dateStr === todayStr,
       isFuture: dateStr > todayStr,
       habitStatus,
@@ -4112,7 +4059,7 @@ function getIntensityLevel(count) {
 }
 
 // -------------------------------------
-// Daily goal: progress toward user.dailyGoal
+// Daily habit progress: one expected check-in per active habit for today.
 // -------------------------------------
 function getTodayCompletedCount(s = state) {
   return getTodayCompletedChallengeCount(s) + getTodayCompletedHabitCount(s);
@@ -4130,10 +4077,9 @@ function getTodayCompletedHabitCount(s = state) {
 }
 
 function getDailyGoalProgress() {
-  const completed = getTodayCompletedCount();
-  const goal = Math.max(1, state.user.dailyGoal || CONFIG.DEFAULT_DAILY_GOAL);
-  const percent = getPrecisePercentage(completed, goal);
-  return { completed, goal, percent };
+  const habits = getActiveHabits();
+  const rate = getFixedHabitPeriodCompletionRate(habits, getTodayDateString(), getTodayDateString());
+  return { completed: rate.completed, goal: rate.expected, percent: rate.percent };
 }
 
 function setDailyGoal(goal) {
@@ -4279,15 +4225,24 @@ async function disableReminders() {
 // -------------------------------------
 function getCurrentWeekCompletionCounts() {
   const days = getConfiguredWeekDates();
+  const activeHabits = getActiveHabits();
 
   const counts = days.map((dateStr) => {
     const challengeCount = getCompletedChallenges().filter((c) => {
       const referenceDate = c.dateCompleted || c.dateCreated;
       return referenceDate.slice(0, 10) === dateStr;
     }).length;
-    const count = challengeCount + getHabitCompletionsForDate(dateStr, state, true).length;
+    const habitCompletions = getHabitCompletionsForDate(dateStr).length;
+    const rate = getFixedHabitPeriodCompletionRate(activeHabits, dateStr, dateStr);
+    const count = challengeCount + habitCompletions;
 
-    return { date: dateStr, count };
+    return {
+      date: dateStr,
+      count,
+      habitCompletions,
+      expectedCheckIns: rate.expected,
+      habitPercent: rate.percent,
+    };
   });
 
   return counts;
@@ -4295,7 +4250,7 @@ function getCurrentWeekCompletionCounts() {
 
 function getCurrentWeekActivitySummary() {
   const days = getCurrentWeekCompletionCounts();
-  const habitCounts = days.map((day) => getHabitCompletionsForDate(day.date, state, true).length);
+  const habitCounts = days.map((day) => day.habitCompletions);
   const totalWins = days.reduce((total, day) => total + day.count, 0);
   const habitWins = habitCounts.reduce((total, count) => total + count, 0);
   const bestDay = days.reduce(
@@ -4316,7 +4271,6 @@ function getCurrentWeekActivitySummary() {
 }
 
 function renderProfileWeeklyActivity(summary) {
-  const maxCount = Math.max(1, ...summary.days.map((day) => day.count));
   const today = getTodayDateString();
   const startLabel = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" })
     .format(new Date(`${summary.weekStart}T00:00:00`));
@@ -4329,16 +4283,16 @@ function renderProfileWeeklyActivity(summary) {
         <p>Check in a habit or complete a challenge to see your progress take shape here.</p>
       </div>
     `}
-    <ol class="profile-week-chart" aria-label="Wins for the week from ${escapeAttribute(startLabel)} to ${escapeAttribute(endLabel)}">
+    <ol class="profile-week-chart" aria-label="Daily habit completion for the week from ${escapeAttribute(startLabel)} to ${escapeAttribute(endLabel)}">
       ${summary.days.map((day) => {
         const date = new Date(`${day.date}T00:00:00`);
         const weekday = new Intl.DateTimeFormat(undefined, { weekday: "short" }).format(date);
         const dateLabel = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(date);
-        const barHeight = day.count ? Math.max(12, (day.count / maxCount) * 100) : 0;
+        const barHeight = day.habitPercent;
         const isToday = day.date === today;
         return `
-          <li class="profile-week-chart__day ${isToday ? "is-today" : ""} ${day.count ? "has-wins" : ""}" aria-label="${escapeAttribute(`${weekday}, ${dateLabel}: ${day.count} ${day.count === 1 ? "win" : "wins"}`)}">
-            <span class="profile-week-chart__value">${day.count}</span>
+          <li class="profile-week-chart__day ${isToday ? "is-today" : ""} ${day.habitCompletions ? "has-wins" : ""}" aria-label="${escapeAttribute(`${weekday}, ${dateLabel}: ${day.habitCompletions} of ${day.expectedCheckIns} habit check-ins, ${formatPercentage(day.habitPercent)}% complete`)}">
+            <span class="profile-week-chart__value">${day.habitCompletions}/${day.expectedCheckIns}</span>
             <span class="profile-week-chart__track" aria-hidden="true"><span style="height:${barHeight}%"></span></span>
             <span class="profile-week-chart__weekday">${escapeHTML(weekday)}</span>
             <span class="profile-week-chart__date">${escapeHTML(dateLabel)}</span>
@@ -4364,7 +4318,7 @@ function renderActivityStrip() {
       date,
       completed: rate.completed,
       expected: rate.expected,
-      percent: date > today || !rate.expected ? null : rate.percent,
+      percent: rate.percent,
     };
   });
 
@@ -4375,17 +4329,13 @@ function renderActivityStrip() {
       const dayDate = new Date(`${point.date}T00:00:00`);
       const dayLabel = CALENDAR_WEEKDAY_LABELS[dayDate.getDay()].slice(0, 2);
       const dateLabel = formatScheduledDateLabel(point.date);
-      const activityLabel = isFuture
-        ? "upcoming"
-        : point.percent === null
-        ? "no scheduled check-ins"
-        : `${point.completed} of ${point.expected} check-ins complete, ${formatPercentage(point.percent)}%`;
+      const activityLabel = `${point.completed} of ${point.expected} check-ins complete, ${formatPercentage(point.percent)}%`;
 
       return `
         <div class="habit-rhythm-day ${isToday ? "is-today" : ""} ${isFuture ? "is-upcoming" : ""}" role="img" aria-label="${escapeAttribute(`${dateLabel}: ${activityLabel}`)}">
           <span class="habit-rhythm-day__weekday">${dayLabel}</span>
           <div class="habit-rhythm-day__track" aria-hidden="true"><span style="height:${point.percent ?? 0}%"></span></div>
-          <strong>${point.percent === null ? "—" : `${formatPercentage(point.percent)}%`}</strong>
+          <strong>${formatPercentage(point.percent)}%</strong>
           <span class="habit-rhythm-day__date">${dayDate.getDate()}</span>
         </div>
       `;
@@ -4403,8 +4353,7 @@ function getConfiguredWeekHabitSummary() {
   const currentDates = getConfiguredWeekDates();
   const previousDates = getConfiguredWeekDates(addDaysToDateString(getTodayDateString(), -7));
   const getActiveDayCount = (dates) => dates.filter((date) =>
-    date <= getTodayDateString() && habits.some((habit) =>
-      isHabitEligibleOnDate(habit, date) &&
+    habits.some((habit) =>
       Array.isArray(habit.completedDates) &&
       habit.completedDates.includes(date)
     )
@@ -4474,10 +4423,12 @@ function renderTodaySummaryCard() {
         </div>
       </div>
       <div class="dashboard-goal-summary__copy">
-        <span id="dashboard-goal-progress-label">Daily goal</span>
+        <span id="dashboard-goal-progress-label">Daily habit check-ins</span>
         <strong>
-          ${remaining === 0
-            ? "Goal reached"
+          ${progress.goal === 0
+            ? "Add a habit to begin"
+            : remaining === 0
+            ? "All habits complete"
             : `${remaining} more ${remaining === 1 ? "check-in" : "check-ins"} to go`}
         </strong>
         <button type="button" class="dashboard-goal-summary__edit" data-open-daily-goal-settings aria-label="Edit daily goal in settings">
@@ -4749,7 +4700,7 @@ function getWeekGridData(refDate) {
       (c) => !c.completed && getChallengeScheduledDate(c) === dateStr
     );
     const completedHabitsThatDay = getHabitCompletionsForDate(dateStr);
-    const eligibleHabits = getActiveHabits().filter((habit) => isHabitEligibleOnDate(habit, dateStr));
+    const eligibleHabits = getActiveHabits();
     const challengeXp = completedThatDay.reduce((total, challenge) => total + (Number(challenge.xpValue) || 0), 0);
 
     days.push({
@@ -4783,22 +4734,20 @@ const CALENDAR_WEEKDAY_LABELS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"
 function renderCalendarDayDetails(dateStr) {
   const date = new Date(`${dateStr}T00:00:00`);
   const label = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" }).format(date);
-  const eligibleHabits = (state.habits || []).filter((habit) => isHabitEligibleOnDate(habit, dateStr));
+  const activeHabits = getActiveHabits();
+  const eligibleHabits = activeHabits;
   const completedHabits = getHabitCompletionsForDate(dateStr, state, true)
     .filter((habit) => eligibleHabits.some((eligible) => eligible.id === habit.id));
   const completedIds = new Set(completedHabits.map((habit) => habit.id));
-  const activeHabits = eligibleHabits.filter((habit) => !habit.archived);
   const completedCount = activeHabits.filter((habit) => completedIds.has(habit.id)).length;
-  const completionPercent = dateStr > getTodayDateString() || !activeHabits.length
-    ? null
-    : getPrecisePercentage(completedCount, activeHabits.length);
+  const completionPercent = getPrecisePercentage(completedCount, activeHabits.length);
   const challenges = getDayDetail(dateStr);
   const challengeXp = challenges.completed.reduce((total, challenge) => total + challenge.xpValue, 0);
   const habitXp = getHabitXpForDate(dateStr);
   const bestStreak = getOverallHabitStreakStats(state, dateStr);
   const dayStats = [
-    { value: activeHabits.length ? `${completedCount}/${activeHabits.length}` : "0", label: "habits" },
-    { value: completionPercent === null ? dateStr > getTodayDateString() ? "○" : "—" : `${formatPercentage(completionPercent)}%`, label: "completion" },
+    { value: `${completedCount}/${activeHabits.length}`, label: "habits" },
+    { value: `${formatPercentage(completionPercent)}%`, label: "completion" },
     ...(calendarViewMode !== "month"
       ? [{ value: habitXp + challengeXp, label: "XP earned" }]
       : []),
@@ -4900,19 +4849,13 @@ function renderCalendarGrid() {
         .filter(Boolean)
         .join(" ");
 
-      const habitLabel = cell.habitStatus === "upcoming"
-        ? "upcoming"
-        : cell.habitTotal === 0
-        ? "no active habits"
-        : `${cell.habitCount} of ${cell.habitTotal} habits completed`;
-      const completionLabel = cell.habitPercent === null
-        ? cell.habitStatus === "upcoming" ? "○" : "—"
-        : `${formatPercentage(cell.habitPercent)}%`;
-      const label = `${CALENDAR_MONTH_NAMES[month]} ${cell.day}, ${year}: ${habitLabel}${cell.habitPercent === null ? "" : `, ${formatPercentage(cell.habitPercent)}% complete`}`;
-      const title = `${habitLabel}${cell.habitPercent === null ? "" : ` · ${formatPercentage(cell.habitPercent)}% complete`}`;
+      const habitLabel = `${cell.habitCount} of ${cell.habitTotal} habits completed`;
+      const completionLabel = `${formatPercentage(cell.habitPercent)}%`;
+      const label = `${CALENDAR_MONTH_NAMES[month]} ${cell.day}, ${year}: ${habitLabel}, ${formatPercentage(cell.habitPercent)}% complete`;
+      const title = `${habitLabel} · ${formatPercentage(cell.habitPercent)}% complete`;
 
       return cell.inMonth
-        ? `<button type="button" class="${classes}" data-calendar-date="${cell.dateStr}" aria-pressed="${cell.dateStr === calendarSelectedDate}" aria-label="${escapeHTML(label)}" title="${escapeHTML(title)}"><span class="calendar-day__number">${cell.day}</span><span class="calendar-day__completion">${completionLabel}</span><span class="calendar-day__summary">${cell.habitTotal ? `${cell.habitCount}/${cell.habitTotal} habits` : cell.habitStatus === "upcoming" ? "Upcoming" : "No habits"}</span>${cell.count ? `<i aria-hidden="true"></i>` : ""}</button>`
+        ? `<button type="button" class="${classes}" data-calendar-date="${cell.dateStr}" aria-pressed="${cell.dateStr === calendarSelectedDate}" aria-label="${escapeHTML(label)}" title="${escapeHTML(title)}"><span class="calendar-day__number">${cell.day}</span><span class="calendar-day__completion">${completionLabel}</span><span class="calendar-day__summary">${cell.habitCount}/${cell.habitTotal} habits</span>${cell.count ? `<i aria-hidden="true"></i>` : ""}</button>`
         : `<div class="${classes}" aria-hidden="true">${cell.day}</div>`;
     })
     .join("");
@@ -4944,8 +4887,6 @@ function renderCalendarGrid() {
 function renderCalendarYear() {
   const year = calendarViewDate.getFullYear();
   const today = getTodayDateString();
-  const yearStart = `${year}-01-01`;
-  const isFutureYear = yearStart > today;
   const monthSummaries = Array.from({ length: 12 }, (_, month) =>
     getCalendarMonthSummary(year, month)
   );
@@ -4959,25 +4900,19 @@ function renderCalendarYear() {
   const expectedCheckIns = monthSummaries.reduce((total, summary) =>
     total + summary.expectedCheckIns, 0
   );
-  const completionPercent = expectedCheckIns
-    ? getPrecisePercentage(completedCheckIns, expectedCheckIns)
-    : null;
+  const completionPercent = getPrecisePercentage(completedCheckIns, expectedCheckIns);
   const months = monthSummaries.map((summary, month) => {
     const monthStart = `${year}-${String(month + 1).padStart(2, "0")}-01`;
     const isFuture = monthStart > today;
     const isSelected = calendarViewDate.getMonth() === month &&
       calendarSelectedDate.slice(0, 4) === String(year);
-    const ariaSummary = isFuture
-      ? "upcoming"
-      : summary.completionPercent === null
-      ? "no scheduled habit check-ins"
-      : `${summary.habitCheckIns} of ${summary.expectedCheckIns} habit check-ins complete, ${formatPercentage(summary.completionPercent)}%`;
+    const ariaSummary = `${summary.habitCheckIns} of ${summary.expectedCheckIns} habit check-ins complete, ${formatPercentage(summary.completionPercent)}%`;
     return `
       <button type="button" class="calendar-year-month ${isSelected ? "is-selected" : ""} ${isFuture ? "is-future" : ""}" data-calendar-month="${year}-${String(month + 1).padStart(2, "0")}" aria-label="View ${CALENDAR_MONTH_NAMES[month]} ${year}, ${ariaSummary}">
         <span class="calendar-year-month__name">${CALENDAR_MONTH_NAMES[month]}</span>
-        <strong>${isFuture || summary.completionPercent === null ? "—" : `${formatPercentage(summary.completionPercent)}%`}</strong>
-        <span class="calendar-year-month__activity">${isFuture ? "Upcoming" : summary.completionPercent === null ? "No scheduled check-ins" : `${summary.habitCheckIns}/${summary.expectedCheckIns} check-ins`}</span>
-        <span class="calendar-year-month__track" aria-hidden="true"><span style="width:${isFuture ? 0 : summary.completionPercent ?? 0}%"></span></span>
+        <strong>${formatPercentage(summary.completionPercent)}%</strong>
+        <span class="calendar-year-month__activity">${summary.habitCheckIns}/${summary.expectedCheckIns} check-ins</span>
+        <span class="calendar-year-month__track" aria-hidden="true"><span style="width:${summary.completionPercent}%"></span></span>
       </button>
     `;
   }).join("");
@@ -4991,12 +4926,10 @@ function renderCalendarYear() {
         <button type="button" class="btn-secondary btn-sm" id="calendar-today-btn">Today</button>
       </div>
       <div class="calendar-year-summary" aria-label="${year} habit completion summary">
-        <div><strong>${isFutureYear || completionPercent === null ? "—" : `${formatPercentage(completionPercent)}%`}</strong><span>habit completion</span></div>
-        <p>${isFutureYear ? "Upcoming year" : expectedCheckIns
-          ? `${completedCheckIns} of ${expectedCheckIns} scheduled check-ins · ${activeDays} of ${totalDays} calendar days active`
-          : `No eligible check-ins this year · ${activeDays} of ${totalDays} calendar days active`}</p>
-        <div class="calendar-year-summary__track" role="progressbar" aria-label="${year} habit completion" aria-valuetext="${completionPercent === null ? "No eligible check-ins" : `${formatPercentage(completionPercent)}%, ${completedCheckIns} of ${expectedCheckIns} scheduled check-ins`}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${isFutureYear || completionPercent === null ? 0 : completionPercent}">
-        <span style="width:${isFutureYear || completionPercent === null ? 0 : completionPercent}%"></span>
+        <div><strong>${formatPercentage(completionPercent)}%</strong><span>habit completion</span></div>
+        <p>${completedCheckIns} of ${expectedCheckIns} possible check-ins · ${activeDays} of ${totalDays} calendar days active</p>
+        <div class="calendar-year-summary__track" role="progressbar" aria-label="${year} habit completion" aria-valuetext="${formatPercentage(completionPercent)}%, ${completedCheckIns} of ${expectedCheckIns} possible check-ins" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${completionPercent}">
+        <span style="width:${completionPercent}%"></span>
         </div>
           </div>
         </div>
@@ -5026,18 +4959,18 @@ function renderCalendarMonthInsights() {
         <div class="calendar-month-insights__intro">
           <p class="dashboard-section__eyebrow">MONTH AT A GLANCE</p>
           <h3>${CALENDAR_MONTH_NAMES[month]} ${year}</h3>
-          <p>Completion is calculated from habits due on each eligible day.</p>
+          <p>Every calendar day counts, including days with no check-ins and future dates.</p>
         </div>
         <div class="calendar-month-insights__progress">
           <div class="calendar-month-insights__progress-heading">
             <div class="calendar-month-insights__rate">
-              <strong>${summary.completionPercent === null ? "—" : `${formatPercentage(summary.completionPercent)}%`}</strong>
+              <strong>${formatPercentage(summary.completionPercent)}%</strong>
               <span>habit completion</span>
             </div>
-            <span class="calendar-month-insights__days">${summary.completionPercent === null ? "No scheduled check-ins" : `${summary.habitCheckIns} / ${summary.expectedCheckIns} check-ins`}</span>
+            <span class="calendar-month-insights__days">${summary.habitCheckIns} / ${summary.expectedCheckIns} check-ins</span>
           </div>
-          <div class="calendar-month-insights__track" role="progressbar" aria-label="${CALENDAR_MONTH_NAMES[month]} ${year} habit completion" aria-valuetext="${summary.completionPercent === null ? "No scheduled check-ins" : `${summary.habitCheckIns} of ${summary.expectedCheckIns} scheduled check-ins`}" aria-valuenow="${summary.completionPercent ?? 0}" aria-valuemin="0" aria-valuemax="100">
-            <span style="width:${summary.completionPercent ?? 0}%"></span>
+          <div class="calendar-month-insights__track" role="progressbar" aria-label="${CALENDAR_MONTH_NAMES[month]} ${year} habit completion" aria-valuetext="${formatPercentage(summary.completionPercent)}%, ${summary.habitCheckIns} of ${summary.expectedCheckIns} possible check-ins" aria-valuenow="${summary.completionPercent}" aria-valuemin="0" aria-valuemax="100">
+            <span style="width:${summary.completionPercent}%"></span>
           </div>
           <div class="calendar-month-insights__scale">
             <span>${summary.daysWithActivity} active days</span>
@@ -5052,7 +4985,7 @@ function renderCalendarMonthInsights() {
         </div>
         <div class="calendar-month-insights__stat">
           <strong>${summary.expectedCheckIns}</strong>
-          <span>scheduled check-ins</span>
+          <span>possible check-ins</span>
         </div>
         ${bestRunStat}
       </div>
@@ -5649,6 +5582,7 @@ function getHabitAnalyticsPeriodLabel(period, date) {
 function getHabitMonthWeeks(referenceDate, habits) {
   const year = referenceDate.getFullYear();
   const month = referenceDate.getMonth();
+  const today = getTodayDateString();
   const monthStart = `${year}-${String(month + 1).padStart(2, "0")}-01`;
   const monthEnd = `${year}-${String(month + 1).padStart(2, "0")}-${String(new Date(year, month + 1, 0).getDate()).padStart(2, "0")}`;
   const firstWeekStart = addDaysToDateString(monthStart, -getWeekOffset(new Date(`${monthStart}T00:00:00`)));
@@ -5657,21 +5591,17 @@ function getHabitMonthWeeks(referenceDate, habits) {
   for (let weekStart = firstWeekStart; weekStart <= monthEnd; weekStart = addDaysToDateString(weekStart, 7)) {
     const weekEnd = addDaysToDateString(weekStart, 6);
     const startDate = weekStart < monthStart ? monthStart : weekStart;
-    const today = getTodayDateString();
     const isFuture = startDate > today;
     const effectiveWeekEnd = weekEnd > monthEnd ? monthEnd : weekEnd;
-    const effectiveEndDate = effectiveWeekEnd > today ? today : effectiveWeekEnd;
-    const rate = isFuture
-      ? { expected: 0, completed: 0, percent: 0 }
-      : getFixedHabitPeriodCompletionRate(habits, startDate, effectiveEndDate);
+    const rate = getFixedHabitPeriodCompletionRate(habits, startDate, effectiveWeekEnd);
     const startLabel = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" })
-      .format(new Date(`${weekStart}T00:00:00`));
+      .format(new Date(`${startDate}T00:00:00`));
     const endLabel = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" })
-      .format(new Date(`${weekEnd}T00:00:00`));
+      .format(new Date(`${effectiveWeekEnd}T00:00:00`));
     weeks.push({
       weekStart,
       label: `${startLabel} – ${endLabel}`,
-      percent: isFuture || !rate.expected ? null : rate.percent,
+      percent: rate.percent,
       completed: rate.completed,
       expected: rate.expected,
       isFuture,
@@ -5687,18 +5617,10 @@ function renderHabitTracker() {
   const pendingCheckInCount = getHabitCheckInCount(habitPendingDeletion);
   const days = getWeekGridData(habitWeekViewDate);
   const today = getTodayDateString();
-  const checkedThisWeek = habits.reduce(
-    (total, habit) => total + days.filter((day) => day.dateStr <= today &&
-      Array.isArray(habit.completedDates) && habit.completedDates.includes(day.dateStr)
-    ).length,
-    0
-  );
-  const possibleCheckIns = habits.reduce((total, habit) => {
-    return total + days.filter((day) =>
-      day.dateStr <= today && isHabitEligibleOnDate(habit, day.dateStr)
-    ).length;
-  }, 0);
-  const progress = getPrecisePercentage(checkedThisWeek, possibleCheckIns);
+  const weekRate = getFixedHabitPeriodCompletionRate(habits, days[0].dateStr, days[days.length - 1].dateStr);
+  const checkedThisWeek = weekRate.completed;
+  const possibleCheckIns = weekRate.expected;
+  const progress = weekRate.percent;
   const habitWeekLabel = getHabitAnalyticsPeriodLabel("week", habitWeekViewDate);
   const selectedHabitWeekStart = addDaysToDateString(
     formatLocalDateString(habitWeekViewDate),
@@ -5722,9 +5644,7 @@ function renderHabitTracker() {
     ? getHabitMonthWeeks(habitAnalyticsDate, habits)
     : [];
   const selectedAnalyticsDate = formatLocalDateString(habitAnalyticsDate);
-  const habitsForSelectedDay = (state.habits || []).filter((habit) =>
-    !habit.archived && isHabitEligibleOnDate(habit, selectedAnalyticsDate)
-  );
+  const habitsForSelectedDay = habits;
   const difficultyOptions = (selected, name = "difficulty") => `
     <fieldset class="habit-choice-field">
       <legend>Effort</legend>
@@ -5844,7 +5764,7 @@ function renderHabitTracker() {
     month: "Monthly performance",
     year: "Yearly performance",
   }[habitAnalyticsPeriod];
-  const analyticsActivityLabel = `${analytics.completed} of ${analytics.expected} scheduled check-ins complete`;
+  const analyticsActivityLabel = `${analytics.completed} of ${analytics.expected} check-ins complete`;
   const performancePoints = habitAnalyticsPeriod === "month"
     ? [
         ...Array.from({
@@ -5904,17 +5824,17 @@ function renderHabitTracker() {
       <div class="habit-analytics-summary">
         <div class="habit-analytics-summary__metric">
           <strong>${analytics.hasData ? `${formatPercentage(analytics.percent)}%` : "—"}</strong>
-          <span>${analytics.hasData
-            ? analyticsActivityLabel
-            : habitAnalyticsPeriod === "day"
-              ? "No eligible check-ins for this date."
-              : "No active habits to measure yet."}</span>
+          <span>${analyticsActivityLabel}</span>
         </div>
         ${analytics.hasData ? `
-          <div class="habit-progress-track" role="progressbar" aria-label="${analyticsTitle} habit completion: ${analytics.completed} of ${analytics.expected} scheduled check-ins" aria-valuenow="${analytics.percent}" aria-valuemin="0" aria-valuemax="100"><span style="width:${analytics.percent}%"></span></div>
+          <div class="habit-progress-track" role="progressbar" aria-label="${analyticsTitle} habit completion: ${analytics.completed} of ${analytics.expected} possible check-ins" aria-valuenow="${analytics.percent}" aria-valuemin="0" aria-valuemax="100"><span style="width:${analytics.percent}%"></span></div>
         ` : ""}
         ${habitAnalyticsPeriod === "month" ? `
-          <p>${analytics.bestPerformingDay ? `Best weekday: ${analytics.bestPerformingDay.label} (${formatPercentage(analytics.bestPerformingDay.percent)}%)` : "No eligible check-ins yet this month."} · ${analytics.monthlyDelta === null ? "No comparable completion rate last month." : `${analytics.monthlyDelta >= 0 ? "+" : ""}${formatPercentage(Math.abs(analytics.monthlyDelta))}${analytics.monthlyDelta < 0 ? " lower" : ""} percentage points vs last month to date`}</p>
+          <p>${analytics.bestPerformingDay ? `Best weekday: ${analytics.bestPerformingDay.label} (${formatPercentage(analytics.bestPerformingDay.percent)}%)` : "No check-ins recorded in this month."} · ${analytics.monthlyChange === null
+            ? `Up from 0% last month · ${formatPercentage(analytics.percent)}% this month`
+            : analytics.monthlyChange === 0
+            ? "Holding steady vs last month"
+            : `${formatPercentage(Math.abs(analytics.monthlyChange))}% ${analytics.monthlyChange > 0 ? "higher" : "lower"} vs last month`}</p>
         ` : habitAnalyticsPeriod === "day" && analytics.hasData ? `
           <p>${analytics.todayCompleted} complete · ${analytics.todayRemaining} remaining</p>
         ` : habitAnalyticsPeriod === "day" ? "" : habitAnalyticsPeriod === "year" ? `
@@ -5923,35 +5843,35 @@ function renderHabitTracker() {
           <p>Select a day to review its check-ins.</p>
         `}
       </div>
-      ${habitAnalyticsPeriod === "year" ? analytics.activeCount ? `
+      ${habitAnalyticsPeriod === "year" ? `
         <div class="habit-year-grid" role="group" aria-label="Monthly habit completion rates for this year">
           ${analytics.yearlyMonths.map((month) => `
-            <button type="button" class="habit-year-month ${month.isCurrent ? "is-current" : ""} ${month.isFuture ? "is-future" : ""}" data-habit-month="${escapeAttribute(month.dateKey)}" aria-label="View ${escapeAttribute(month.label)} ${habitAnalyticsDate.getFullYear()}, ${month.isFuture ? "upcoming" : month.percent === null ? "no scheduled check-ins" : `${month.completed} of ${month.expected} scheduled check-ins complete, ${formatPercentage(month.percent)}%`}">
+            <button type="button" class="habit-year-month ${month.isCurrent ? "is-current" : ""} ${month.isFuture ? "is-future" : ""}" data-habit-month="${escapeAttribute(month.dateKey)}" aria-label="View ${escapeAttribute(month.label)} ${habitAnalyticsDate.getFullYear()}, ${month.completed} of ${month.expected} check-ins complete, ${formatPercentage(month.percent)}%">
               <span>${escapeHTML(month.shortLabel)}</span>
-              <strong>${month.percent === null ? "—" : `${formatPercentage(month.percent)}%`}</strong>
-              <span class="habit-year-month__days">${month.isFuture ? "Upcoming" : month.percent === null ? "No scheduled check-ins" : `${month.completed}/${month.expected} check-ins`}</span>
-              <span class="habit-year-month__track" aria-hidden="true"><span style="width:${month.percent ?? 0}%"></span></span>
+              <strong>${formatPercentage(month.percent)}%</strong>
+              <span class="habit-year-month__days">${month.completed}/${month.expected} check-ins</span>
+              <span class="habit-year-month__track" aria-hidden="true"><span style="width:${month.percent}%"></span></span>
             </button>
           `).join("")}
         </div>
-      ` : `<p class="text-muted">Add an active habit to see your yearly progress.</p>` : analytics.activeCount && analytics.dailyPoints.length ? `
+      ` : analytics.dailyPoints.length ? `
         <div class="habit-performance-days ${habitAnalyticsPeriod === "day" ? "is-day" : ""} ${habitAnalyticsPeriod === "month" ? "is-month" : "is-week"}" role="group" aria-label="${analyticsTitle}, shown by day">
           ${performancePoints.map((point) => point ? `
             ${habitAnalyticsPeriod === "week" ? `
-              <button type="button" class="habit-performance-weekday" data-habit-date="${escapeAttribute(point.date)}" aria-label="View ${escapeAttribute(point.fullLabel)}: ${point.percent === null ? point.isFuture ? "upcoming" : "no eligible habits" : `${point.completed} of ${point.expected} habits, ${formatPercentage(point.percent)}% complete`}" title="${escapeAttribute(`${point.fullLabel}: ${point.percent === null ? point.isFuture ? "upcoming" : "no eligible habits" : `${point.completed}/${point.expected}, ${formatPercentage(point.percent)}%`}`)}">
+              <button type="button" class="habit-performance-weekday" data-habit-date="${escapeAttribute(point.date)}" aria-label="View ${escapeAttribute(point.fullLabel)}: ${point.completed} of ${point.expected} check-ins, ${formatPercentage(point.percent)}% complete" title="${escapeAttribute(`${point.fullLabel}: ${point.completed}/${point.expected}, ${formatPercentage(point.percent)}%`)}">
                 <span class="habit-performance-weekday__label">${escapeHTML(point.weekday.slice(0, 2).toUpperCase())}</span>
-                <span class="habit-performance-weekday__tile ${point.percent === null ? "is-no-data" : ""} ${point.isFuture ? "is-future" : ""} ${point.date === todayStr ? "is-today" : ""}">
-                  <span class="habit-performance-weekday__fill" style="height:${point.percent ?? 0}%"></span>
+                <span class="habit-performance-weekday__tile ${point.isFuture ? "is-future" : ""} ${point.date === todayStr ? "is-today" : ""}">
+                  <span class="habit-performance-weekday__fill" style="height:${point.percent}%"></span>
                 </span>
-                <strong class="habit-performance-weekday__percent">${point.percent === null ? "—" : `${formatPercentage(point.percent)}%`}</strong>
+                <strong class="habit-performance-weekday__percent">${formatPercentage(point.percent)}%</strong>
                 <span class="habit-performance-weekday__date">${point.dayNumber}</span>
               </button>
             ` : `
-              <button type="button" class="habit-performance-day ${point.percent === null ? "is-no-data" : ""} ${point.isFuture ? "is-future" : ""} ${point.date === todayStr ? "is-today" : ""}" data-habit-date="${escapeAttribute(point.date)}" aria-label="View ${escapeAttribute(point.fullLabel)}: ${point.percent === null ? point.isFuture ? "upcoming" : "no eligible habits" : `${point.completed} of ${point.expected} habits, ${formatPercentage(point.percent)}% complete`}" title="${escapeAttribute(`${point.fullLabel}: ${point.percent === null ? point.isFuture ? "upcoming" : "no eligible habits" : `${point.completed}/${point.expected}, ${formatPercentage(point.percent)}%`}`)}">
+              <button type="button" class="habit-performance-day ${point.isFuture ? "is-future" : ""} ${point.date === todayStr ? "is-today" : ""}" data-habit-date="${escapeAttribute(point.date)}" aria-label="View ${escapeAttribute(point.fullLabel)}: ${point.completed} of ${point.expected} check-ins, ${formatPercentage(point.percent)}% complete" title="${escapeAttribute(`${point.fullLabel}: ${point.completed}/${point.expected}, ${formatPercentage(point.percent)}%`)}">
                 <span class="habit-performance-day__weekday">${point.weekday.slice(0, 1)}</span>
                 <strong class="habit-performance-day__date">${point.dayNumber}</strong>
-                <span class="habit-performance-day__percent">${point.percent === null ? "—" : `${formatPercentage(point.percent)}%`}</span>
-                <span class="habit-performance-day__track" aria-hidden="true"><span style="width:${point.percent ?? 0}%"></span></span>
+                <span class="habit-performance-day__percent">${formatPercentage(point.percent)}%</span>
+                <span class="habit-performance-day__track" aria-hidden="true"><span style="width:${point.percent}%"></span></span>
               </button>
             `}
           ` : `<span class="habit-performance-day__spacer" aria-hidden="true"></span>`).join("")}
@@ -5960,10 +5880,10 @@ function renderHabitTracker() {
       ${habitAnalyticsPeriod === "month" && analytics.activeCount ? `
         <div class="habit-month-weeks" role="group" aria-label="Weeks in ${escapeAttribute(analyticsRangeLabel)}">
           ${monthWeeks.map((week, index) => `
-            <button type="button" class="habit-month-week ${week.isFuture ? "is-future" : ""}" data-habit-week-start="${escapeAttribute(week.weekStart)}" aria-label="View week ${index + 1}, ${escapeAttribute(week.label)}${week.isFuture ? ", upcoming" : week.percent === null ? ", no scheduled check-ins" : `, ${week.completed} of ${week.expected} scheduled check-ins complete, ${formatPercentage(week.percent)}%`}">
+            <button type="button" class="habit-month-week ${week.isFuture ? "is-future" : ""}" data-habit-week-start="${escapeAttribute(week.weekStart)}" aria-label="View week ${index + 1}, ${escapeAttribute(week.label)}, ${week.completed} of ${week.expected} check-ins complete, ${formatPercentage(week.percent)}%">
               <span>Week ${index + 1}</span>
-              <strong>${week.percent === null ? "—" : `${formatPercentage(week.percent)}%`}</strong>
-              <small>${week.percent === null ? "No scheduled check-ins" : `${week.completed}/${week.expected} check-ins`} · ${escapeHTML(week.label)}</small>
+              <strong>${formatPercentage(week.percent)}%</strong>
+              <small>${week.completed}/${week.expected} check-ins · ${escapeHTML(week.label)}</small>
             </button>
           `).join("")}
         </div>
@@ -6039,8 +5959,8 @@ function renderHabitTracker() {
         </div>
         <button class="calendar-nav-btn" id="habits-week-next-btn" aria-label="Next week">›</button>
       </div>
-      <div class="habit-week-progress" aria-label="Weekly habit completion: ${checkedThisWeek} of ${possibleCheckIns} scheduled check-ins, ${formatPercentage(progress)}%">
-        <div class="habit-week-progress__copy"><strong>${formatPercentage(progress)}%</strong><span class="text-muted">${checkedThisWeek} of ${possibleCheckIns} scheduled check-ins complete this week</span></div>
+      <div class="habit-week-progress" aria-label="Weekly habit completion: ${checkedThisWeek} of ${possibleCheckIns} possible check-ins, ${formatPercentage(progress)}%">
+        <div class="habit-week-progress__copy"><strong>${formatPercentage(progress)}%</strong><span class="text-muted">${checkedThisWeek} of ${possibleCheckIns} possible check-ins complete this week</span></div>
         <div class="habit-week-progress__track"><span style="width:${progress}%"></span></div>
       </div>
       ${habits.length ? `
@@ -8869,18 +8789,22 @@ const views = {
           ${(() => {
             const summary = getConfiguredWeekHabitSummary();
             if (!summary.hasHabits) return "";
-            const delta = summary.current.percent - summary.previous.percent;
-            const deltaClass = delta > 0 ? "is-up" : delta < 0 ? "is-down" : "";
-            const comparison = delta === 0
+            const change = getRelativeCompletionChange(summary.current, summary.previous);
+            const deltaClass = change === null || change > 0
+              ? "is-up"
+              : change < 0 ? "is-down" : "";
+            const comparison = change === null
+              ? `Up from 0% last week · ${formatPercentage(summary.current.percent)}% this week`
+              : change === 0
               ? "Holding steady vs the previous week"
-              : `${formatPercentage(Math.abs(delta))} percentage points ${delta > 0 ? "up" : "down"} vs the previous week`;
+              : `${change > 0 ? "↑" : "↓"} ${formatPercentage(Math.abs(change))}% ${change > 0 ? "higher" : "lower"} vs the previous week`;
             return `
               <div class="habit-rhythm-summary">
                 <div class="habit-rhythm-summary__heading">
                   <strong>${formatPercentage(summary.current.percent)}%</strong>
                   <span>${summary.current.completed}/${summary.current.expected} check-ins · ${summary.current.activeDays}/7 active days</span>
                 </div>
-                <div class="habit-progress-track" role="progressbar" aria-label="Habit completion this week: ${summary.current.completed} of ${summary.current.expected} scheduled check-ins" aria-valuenow="${summary.current.percent}" aria-valuemin="0" aria-valuemax="100"><span style="width:${summary.current.percent}%"></span></div>
+                <div class="habit-progress-track" role="progressbar" aria-label="Habit completion this week: ${summary.current.completed} of ${summary.current.expected} possible check-ins" aria-valuenow="${summary.current.percent}" aria-valuemin="0" aria-valuemax="100"><span style="width:${summary.current.percent}%"></span></div>
                 <p class="week-comparison-delta ${deltaClass}">${comparison}</p>
               </div>
             `;
@@ -12441,7 +12365,7 @@ function alignHabitWeekToToday() {
 // Highlight the nav button matching currentView
 // -------------------------------------
 function updateActiveNavButton() {
-  navButtons.forEach((btn) => {
+  document.querySelectorAll(".app-nav__btn[data-view]").forEach((btn) => {
     const isActive = btn.dataset.view === currentView;
     btn.classList.toggle("is-active", isActive);
     if (isActive) {
@@ -12542,12 +12466,11 @@ function navigateTo(viewName, pushToHistory = true) {
 }
 
 // -------------------------------------
-// Wire up nav button clicks
-// -------------------------------------
-navButtons.forEach((btn) => {
-  btn.addEventListener("click", () => {
-    navigateTo(btn.dataset.view);
-  });
+// Delegate navigation clicks so destinations remain wired after DOM refreshes.
+document.addEventListener("click", (event) => {
+  if (!(event.target instanceof Element)) return;
+  const button = event.target.closest(".app-nav__btn[data-view]");
+  if (button) navigateTo(button.dataset.view);
 });
 
 const sidebarCollapseButton = document.getElementById("sidebar-collapse-btn");
