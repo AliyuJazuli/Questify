@@ -1369,7 +1369,7 @@
       sendSnapshot(connection);
       return;
     }
-    if (message.type === "snapshot" && connection._questifyPaired) {
+    if (message.kind === "snapshot" && connection._questifyPaired) {
       if (message.deviceId !== connection._questifyDeviceId) {
         throw new Error("The sync snapshot did not match the paired device.");
       }
