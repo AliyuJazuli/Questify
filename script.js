@@ -143,7 +143,8 @@ function getDefaultState() {
       lockInNote: "",
       lockInNoteColor: "#fff1a8",
       sidebarCollapsed: false,
-      navigationMode: "bottom",
+      navigationMode: "auto",
+      navigationModeVersion: 2,
     },
   };
 }
@@ -399,7 +400,11 @@ function loadState() {
           floatingWindowsTransparent: Boolean(savedState.preferences?.floatingWindowsTransparent),
           navigationMode: savedState.preferences?.navigationMode === "sidebar"
             ? "sidebar"
-            : "bottom",
+            : savedState.preferences?.navigationMode === "bottom" &&
+                savedState.preferences?.navigationModeVersion === 2
+              ? "bottom"
+              : "auto",
+          navigationModeVersion: 2,
           lastLockInDuration: Math.min(240, Math.max(1, Number(savedState.preferences?.lastLockInDuration) || defaultState.preferences.lastLockInDuration)),
           lockInNote: typeof savedState.preferences?.lockInNote === "string"
             ? savedState.preferences.lockInNote.slice(0, 500)
@@ -9213,18 +9218,19 @@ const views = {
     <section class="settings-section card navigation-preferences" aria-labelledby="navigation-preferences-title">
       <div class="settings-card-heading">
         <h3 id="navigation-preferences-title">Navigation preferences</h3>
-        <p class="text-muted">Use the same floating glass dock on phone and desktop, or switch to a sidebar (a slide-out drawer on phones).</p>
+        <p class="text-muted">Choose how Questify navigation is arranged on this device. Auto adapts to your screen until you choose a layout.</p>
       </div>
       <div class="navigation-choice-grid" role="group" aria-label="Navigation layout">
         ${[
-          ["bottom", "Floating dock", "Same glass dock on phone and desktop", "▱"],
+          ["auto", "Auto", "Adapts to screen size", "↔"],
           ["sidebar", "Sidebar", "Navigation beside your work", "☷"],
+          ["bottom", "Bottom Bar", "Navigation along the bottom", "▱"],
         ].map(([mode, label, description, glyph]) => `
           <button type="button" class="navigation-choice ${state.preferences.navigationMode === mode ? "is-selected" : ""}" data-navigation-mode="${mode}" aria-pressed="${state.preferences.navigationMode === mode}">
             <span class="navigation-choice__preview navigation-choice__preview--${mode}" aria-hidden="true"><span>${glyph}</span><i></i><i></i><i></i></span>
             <strong>${label}</strong>
             <small>${description}</small>
-            ${mode === "bottom" ? `<small class="navigation-choice__hint">Recommended</small>` : ""}
+            ${mode === "auto" ? `<small class="navigation-choice__hint">Recommended</small>` : ""}
           </button>
         `).join("")}
       </div>
@@ -12302,8 +12308,12 @@ function updateActiveNavButton() {
 }
 
 function applyNavigationLayout() {
-  const effectiveMode = state.preferences.navigationMode === "sidebar" ? "sidebar" : "bottom";
-  const isMobileSidebar = effectiveMode === "sidebar" && window.matchMedia("(max-width: 767.98px)").matches;
+  const isDesktop = !window.matchMedia("(max-width: 767.98px)").matches;
+  const selectedMode = state.preferences.navigationMode || "auto";
+  const effectiveMode = selectedMode === "auto"
+    ? isDesktop ? "sidebar" : "bottom"
+    : selectedMode === "sidebar" ? "sidebar" : "bottom";
+  const isMobileSidebar = effectiveMode === "sidebar" && !isDesktop;
   if (!isMobileSidebar) {
     isMobileNavigationOpen = false;
   }
