@@ -12309,7 +12309,34 @@ function renderView() {
     return;
   }
 
+  // Keep the generated QR DOM stable across status-driven sync view renders.
+  const activePairingQr = currentView === "sync"
+    ? mainEl.querySelector("#sync-qr-code.is-ready")
+    : null;
+  const manualPairingLinkOpen = currentView === "sync"
+    && Boolean(mainEl.querySelector("#sync-manual-link")?.open);
+  const activePairingQrContents = activePairingQr
+    ? document.createDocumentFragment()
+    : null;
+  if (activePairingQrContents) {
+    while (activePairingQr.firstChild) {
+      activePairingQrContents.appendChild(activePairingQr.firstChild);
+    }
+  }
+
   mainEl.innerHTML = `${renderFn()}${renderLockInExitDialog()}${isTourActive ? renderTourOverlay() : ""}${renderAppFloatingWidgets()}`;
+
+  const renderedPairingQr = currentView === "sync"
+    ? mainEl.querySelector("#sync-qr-code.is-ready")
+    : null;
+  if (activePairingQrContents && renderedPairingQr) {
+    renderedPairingQr.replaceChildren(activePairingQrContents);
+  }
+  if (manualPairingLinkOpen) {
+    const renderedManualPairingLink = mainEl.querySelector("#sync-manual-link");
+    if (renderedManualPairingLink) renderedManualPairingLink.open = true;
+  }
+
   syncMobileSelectControls(mainEl);
   if (currentView === "habits") requestAnimationFrame(alignHabitWeekToToday);
   constrainAppFloatingWidgets();

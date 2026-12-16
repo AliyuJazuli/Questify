@@ -110,12 +110,13 @@
 
   function updateInviteExpiry() {
     const expiresAt = getActiveInviteExpiry();
-    const countdown = document.getElementById("sync-invite-countdown");
     if (!expiresAt) {
       stopInviteExpiryTimer();
       return;
     }
-    if (countdown) countdown.textContent = formatCountdown(expiresAt);
+    const countdown = formatCountdown(expiresAt);
+    document.querySelectorAll("#sync-invite-countdown, #sync-manual-invite-countdown")
+      .forEach((element) => { element.textContent = countdown; });
     if (expiresAt > Date.now()) return;
 
     if (pendingInvite) {
@@ -1512,7 +1513,7 @@
   }
 
   function createInvite() {
-    return startPeer().then(() => loadScript(QRCODE_URL, "QRCode")).then((QRCode) => {
+    return startPeer().then(() => loadScript(QRCODE_URL, "QRCode")).then(() => {
       if (!peer || !peer.open) throw new Error("The signaling service is not ready yet. Try again in a moment.");
       const token = randomHex(24);
       const expiresAt = Date.now() + INVITE_LIFETIME_MS;
@@ -1526,7 +1527,6 @@
       pairingQrUrl = url.toString();
       setStatus("ready", "QR code ready. Scan it with the other device's camera or Questify's scanner, then approve that device here.");
       startInviteExpiryTimer();
-      requestAnimationFrame(() => renderQrCode(QRCode));
       return true;
     });
   }
@@ -1542,8 +1542,27 @@
       height: 320,
       correctLevel: QRCode.CorrectLevel.M,
     });
-    const link = document.getElementById("sync-pairing-url");
-    if (link) link.textContent = pairingQrUrl;
+  }
+
+  async function copyPairingLink() {
+    if (!pendingInvite || !pairingQrUrl || pendingInvite.expiresAt <= Date.now()) {
+      throw new Error("This pairing link has expired. Create a new QR code to continue.");
+    }
+
+    const input = document.getElementById("sync-pairing-url");
+    if (!input) throw new Error("The manual pairing link is unavailable. Reopen Sync Devices and retry.");
+
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error("Clipboard access is unavailable.");
+      await navigator.clipboard.writeText(pairingQrUrl);
+      setStatus(status, "Pairing link copied. Open it on your other device before it expires.");
+    } catch (error) {
+      console.warn("Could not copy the device pairing link:", error);
+      setStatus("ready", "The link is selected. Copy it and open it on your other device before it expires.");
+      const fallbackInput = document.getElementById("sync-pairing-url");
+      fallbackInput?.focus();
+      fallbackInput?.select();
+    }
   }
 
   function approveRequest() {
@@ -1830,10 +1849,15 @@
                 </aside>
               `}
             </div>
-            <details class="device-sync__manual-link">
+            <details class="device-sync__manual-link" id="sync-manual-link">
               <summary>Can't scan the QR code?</summary>
-              <p>Open the QR code's link on your other device. Treat this link like a password while it is active.</p>
-              <code id="sync-pairing-url"></code>
+              ${hasPairingCode ? `
+                <p>Copy this private link and open it on your other device. It expires in <strong class="device-sync__countdown" id="sync-manual-invite-countdown">${formatCountdown(view.inviteExpiresAt)}</strong>.</p>
+                <div class="device-sync__manual-link-row">
+                  <input id="sync-pairing-url" type="url" value="${escapeAttribute(pairingQrUrl)}" readonly aria-label="Manual device pairing link">
+                  <button type="button" class="btn-secondary btn-sm" data-sync-action="copy-link">Copy link</button>
+                </div>
+              ` : `<p>Create a pairing code to get a temporary link that you can open on your other device.</p>`}
             </details>
           </section>
 
@@ -1893,7 +1917,10 @@
   }
 
   function attachHandlers() {
-    if (pairingQrUrl && global.QRCode) renderQrCode();
+    const qrContainer = document.getElementById("sync-qr-code");
+    if (pairingQrUrl && global.QRCode && qrContainer && !qrContainer.childElementCount) {
+      renderQrCode();
+    }
     if (scannerOpen && scannerStream) {
       const video = document.getElementById("sync-scanner-video");
       if (video && video.srcObject !== scannerStream) {
@@ -1914,6 +1941,8 @@
           if (action === "create-qr") {
             button.disabled = true;
             await createInvite();
+          } else if (action === "copy-link") {
+            await copyPairingLink();
           } else if (action === "scan-qr") {
             await startScanner();
           } else if (action === "stop-scan") {

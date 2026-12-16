@@ -1836,11 +1836,22 @@ body.is-lockin-focus-window .lockin-panel__actions button {
   line-height: 1.5;
 }
 
-.device-sync__manual-link code {
-  display: block;
-  max-width: 100%;
-  overflow-wrap: anywhere;
-  user-select: all;
+.device-sync__manual-link-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.device-sync__manual-link-row input {
+  min-width: 0;
+  width: 100%;
+  padding: 0.65rem 0.75rem;
+  border: 1px solid var(--color-border-glass);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--color-surface-solid) 72%, transparent);
+  color: var(--color-text);
+  font-size: 0.75rem;
 }
 
 .device-sync__scanner {
@@ -3861,7 +3872,7 @@ html.app-is-loading .startup-screen {
   --app-card-background: color-mix(in srgb, var(--color-card-surface) 78%, transparent);
   --app-card-border: color-mix(in srgb, var(--color-border-glass) 94%, var(--brand-accent) 6%);
   --app-card-shadow: var(--shadow-card);
-  --app-card-backdrop: blur(8px) saturate(108%);
+  --app-card-backdrop: none;
 }
 
 [data-theme="ocean"] {
@@ -5431,20 +5442,6 @@ a:focus-visible,
   align-items: center;
   text-align: center;
   gap: var(--space-xs);
-}
-
-.app-footer__links {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: var(--space-md);
-  margin: var(--space-xs) 0;
-}
-
-.app-footer__links a {
-  color: var(--color-text-muted);
-  font-size: var(--font-size-sm);
-  text-underline-offset: 0.2em;
 }
 
 .app-footer__brand {
@@ -19057,31 +19054,6 @@ html {
     .lockin-start-quiet > label
   ) {
     background: var(--color-card-surface);
-  }
-}
-
-@media (max-width: 760px) {
-  html[data-theme] .card,
-  html[data-theme] :is(
-    .card:not(.onboarding-tour-bubble):not(.tour-highlight),
-    .today-summary-card,
-    .dashboard-habit-summary,
-    .dashboard-badges-card,
-    .dashboard-habits-card__stats > div,
-    .dashboard-habit-row:not(:hover),
-    .calendar-month-insights__stat,
-    .habit-template-mobile-card,
-    .login-hero__steps li,
-    .device-sync__how,
-    .device-sync__how-grid > div,
-    .challenge-composer,
-    .category-mini-card,
-    .habit-manager-table__row:not(:hover):not(.is-dragging):not(.is-drop-before):not(.is-drop-after),
-    .lockin-break-settings,
-    .lockin-start-quiet > label
-  ) {
-    backdrop-filter: blur(8px) saturate(110%);
-    -webkit-backdrop-filter: blur(8px) saturate(110%);
   }
 }
 
