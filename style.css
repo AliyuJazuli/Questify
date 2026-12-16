@@ -1755,6 +1755,12 @@ body.is-lockin-focus-window .lockin-panel__actions button {
     margin-top: 12px;
   }
 
+  .device-sync__scan {
+    width: 100%;
+    min-height: 44px;
+    margin-top: 8px;
+  }
+
   .device-sync__qr-wrap {
     display: grid;
     justify-items: center;
@@ -1766,12 +1772,12 @@ body.is-lockin-focus-window .lockin-panel__actions button {
   .device-sync__qr {
     display: grid;
     place-items: center;
-    width: min(100%, 264px);
+    width: min(100%, 352px);
     min-height: 24px;
     padding: 12px;
-    border: 1px dashed var(--color-border-glass);
-    border-radius: 18px;
-    background: color-mix(in srgb, var(--color-surface-alt) 60%, transparent);
+    border: 1px solid #d5d9e0;
+    border-radius: 16px;
+    background: #fff;
   }
 
   .device-sync__qr img,
@@ -1779,13 +1785,64 @@ body.is-lockin-focus-window .lockin-panel__actions button {
     display: block;
     max-width: 100%;
     height: auto;
-    image-rendering: pixelated;
+    image-rendering: auto;
   }
 
   .device-sync__qr-wrap > p {
     margin: 0;
     max-width: 300px;
     font-size: 0.82rem;
+  }
+
+  .device-sync__expiry {
+    color: var(--color-text-muted);
+  }
+
+  .device-sync__expiry strong {
+    color: var(--color-text);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .device-sync__scanner {
+    display: grid;
+    justify-items: center;
+    width: min(100%, 460px);
+    gap: 10px;
+  }
+
+  .device-sync__scanner-view {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: 100%;
+    aspect-ratio: 4 / 3;
+    overflow: hidden;
+    border: 1px solid var(--color-border-glass);
+    border-radius: 16px;
+    background: #111827;
+  }
+
+  .device-sync__scanner-view video {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  .device-sync__scanner-guide {
+    position: absolute;
+    width: min(70%, 260px);
+    aspect-ratio: 1;
+    border: 2px solid #fff;
+    border-radius: 18px;
+    box-shadow: 0 0 0 999px rgb(0 0 0 / 18%);
+    pointer-events: none;
+  }
+
+  .device-sync__scanner > p {
+    margin: 0;
+    max-width: 100%;
+    color: var(--color-text-muted);
+    font-size: 0.84rem;
   }
 
   .device-sync__qr-wrap details {
@@ -1855,6 +1912,18 @@ body.is-lockin-focus-window .lockin-panel__actions button {
   .device-sync__connection.is-connected {
     color: #16845d;
     font-weight: 800;
+  }
+
+  .device-sync__connection.is-retrying {
+    color: var(--color-warning);
+    font-weight: 700;
+  }
+
+  .device-sync__retry-note {
+    margin: 0 0 12px;
+    color: var(--color-text-muted);
+    font-size: 0.82rem;
+    line-height: 1.5;
   }
 
   .device-sync__empty {

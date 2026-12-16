@@ -12136,6 +12136,8 @@ function renderView() {
     currentView = "consent";
   }
 
+  if (currentView !== "sync") window.DeviceSync?.stopScanner();
+
   if (isFloatingPopupWindow && !["consent", "login"].includes(currentView)) {
     document.body.classList.add("is-floating-popup-window");
     renderFloatingPopupContents();

@@ -2,7 +2,7 @@
   "name": "Questify",
   "short_name": "Questify",
   "id": "/",
-  "description": "A gamified habit and challenge tracker with flexible sticky notes, streaks, XP, badges, and a calendar.",
+  "description": "An offline-first habit tracker with daily challenges, streaks, XP, badges, and optional QR-based device sync.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

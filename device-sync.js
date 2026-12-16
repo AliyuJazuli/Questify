@@ -6,6 +6,9 @@
   const OWNER_KEY = "questify_device_sync_owner";
   const PEERJS_URL = "https://unpkg.com/peerjs@1.5.5/dist/peerjs.min.js";
   const QRCODE_URL = "https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js";
+  const JSQR_URL = "https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js";
+  const INVITE_LIFETIME_MS = 10 * 60 * 1000;
+  const LEGACY_INVITE_LIFETIME_MS = 5 * 60 * 1000;
   const ENTITY_TYPES = ["habits", "challenges", "notes", "habitXpLedger"];
   const RESERVED_ENTITY_IDS = new Set(Object.getOwnPropertyNames(Object.prototype));
   const PROFILE_FIELDS = new Set([
@@ -22,6 +25,8 @@
   const CHUNK_BYTES = 24 * 1024;
   const OWNER_LEASE_MS = 120000;
   const OWNER_HEARTBEAT_MS = 30000;
+  const RECONNECT_BASE_DELAY_MS = 3000;
+  const RECONNECT_MAX_DELAY_MS = 30000;
   const TAB_ID = randomHex(16);
 
   let metadata = null;
@@ -30,13 +35,26 @@
   let peerReady = null;
   let ownerHeartbeat = null;
   let reconnectTimeout = null;
+  let reconnectAttempt = 0;
+  let connectionRequested = false;
   let ownsSyncTab = false;
   let pendingInvite = null;
   let pendingRequest = null;
   let inviteConnection = null;
   let inviteTokenFromUrl = null;
   let invitePeerId = null;
+  let inviteExpiresAt = null;
+  let pairingLinkError = false;
   let pairingQrUrl = "";
+  let inviteExpiryInterval = null;
+  let scannerOpen = false;
+  let scannerStarting = false;
+  let scannerRequestId = 0;
+  let scannerMessage = "";
+  let scannerStream = null;
+  let scannerFrame = null;
+  let scannerCanvas = null;
+  let lastScannerDecodeAt = 0;
   let status = "idle";
   let statusMessage = "";
   let scriptLoads = new Map();
@@ -47,6 +65,81 @@
     const bytes = new Uint8Array(byteCount);
     crypto.getRandomValues(bytes);
     return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  }
+
+  function parsePairingInvite(value) {
+    let url;
+    try {
+      url = new URL(value);
+    } catch (error) {
+      throw new Error("This QR code does not contain a valid Questify pairing link.");
+    }
+    if (url.origin !== window.location.origin || url.pathname !== window.location.pathname) {
+      throw new Error("Scan a Questify pairing QR code from this site.");
+    }
+    const token = url.searchParams.get("syncInvite");
+    const peerId = url.searchParams.get("syncPeer");
+    const rawExpiry = url.searchParams.get("syncExpires");
+    const expiresAt = rawExpiry === null
+      ? Date.now() + LEGACY_INVITE_LIFETIME_MS
+      : Number(rawExpiry);
+    if (!token || !/^[a-f0-9]{48}$/i.test(token) ||
+        !peerId || !/^[A-Za-z0-9_-]{1,100}$/.test(peerId) ||
+        !Number.isSafeInteger(expiresAt)) {
+      throw new Error("This QR code is missing valid Questify pairing details.");
+    }
+    if (expiresAt <= Date.now()) {
+      throw new Error("This pairing QR code has expired. Ask the other device to create a new one.");
+    }
+    return { token, peerId, expiresAt };
+  }
+
+  function formatCountdown(expiresAt) {
+    const seconds = Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000));
+    return `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+  }
+
+  function getActiveInviteExpiry() {
+    return pendingInvite?.expiresAt || (inviteTokenFromUrl ? inviteExpiresAt : null);
+  }
+
+  function stopInviteExpiryTimer() {
+    if (inviteExpiryInterval) clearInterval(inviteExpiryInterval);
+    inviteExpiryInterval = null;
+  }
+
+  function updateInviteExpiry() {
+    const expiresAt = getActiveInviteExpiry();
+    const countdown = document.getElementById("sync-invite-countdown");
+    if (!expiresAt) {
+      stopInviteExpiryTimer();
+      return;
+    }
+    if (countdown) countdown.textContent = formatCountdown(expiresAt);
+    if (expiresAt > Date.now()) return;
+
+    if (pendingInvite) {
+      pendingInvite = null;
+      pairingQrUrl = "";
+      if (pendingRequest) pendingRequest.connection.close();
+      pendingRequest = null;
+      setStatus("ready", "Pairing QR code expired after ten minutes. Create a new code to pair a device.");
+    } else {
+      inviteTokenFromUrl = null;
+      invitePeerId = null;
+      inviteExpiresAt = null;
+      sessionStorage.removeItem("questify_sync_invite");
+      inviteConnection?.close();
+      setStatus("error", "This pairing QR code has expired. Ask the other device to create a new one.");
+    }
+    stopInviteExpiryTimer();
+  }
+
+  function startInviteExpiryTimer() {
+    stopInviteExpiryTimer();
+    if (!getActiveInviteExpiry()) return;
+    updateInviteExpiry();
+    if (getActiveInviteExpiry()) inviteExpiryInterval = setInterval(updateInviteExpiry, 1000);
   }
 
   function sanitizeIncomingNoteHtml(value) {
@@ -675,6 +768,123 @@
     return promise;
   }
 
+  function stopScanner() {
+    scannerRequestId += 1;
+    scannerOpen = false;
+    scannerStarting = false;
+    if (scannerFrame !== null) cancelAnimationFrame(scannerFrame);
+    scannerFrame = null;
+    if (scannerStream) scannerStream.getTracks().forEach((track) => track.stop());
+    scannerStream = null;
+    const video = document.getElementById("sync-scanner-video");
+    if (video) {
+      video.pause();
+      video.srcObject = null;
+    }
+  }
+
+  function acceptScannedInvite(value) {
+    const invite = parsePairingInvite(value);
+    if (invite.peerId === metadata.deviceId) {
+      throw new Error("This is this device's own pairing code. Scan the code shown on your other device.");
+    }
+    stopScanner();
+    inviteTokenFromUrl = invite.token;
+    invitePeerId = invite.peerId;
+    inviteExpiresAt = invite.expiresAt;
+    try {
+      sessionStorage.setItem("questify_sync_invite", JSON.stringify(invite));
+    } catch (error) {
+      console.error("Could not save the pending device pairing:", error);
+    }
+    scannerMessage = "";
+    setStatus("connecting", "Pairing QR code scanned. Connecting to the other device…");
+    startInviteExpiryTimer();
+    if (peer?.open) startInviteConnection();
+    else     startPeer().catch((error) => {
+      console.error("Could not start device sync after scanning a pairing link:", error);
+    });
+  }
+
+  function scanScannerFrame() {
+    if (!scannerOpen) return;
+    const video = document.getElementById("sync-scanner-video");
+    const decoder = global.jsQR;
+    if (video && decoder && video.readyState >= 2 && video.videoWidth > 0 &&
+        Date.now() - lastScannerDecodeAt >= 150) {
+      lastScannerDecodeAt = Date.now();
+      const context = scannerCanvas.getContext("2d", { willReadFrequently: true });
+      if (context) {
+        scannerCanvas.width = video.videoWidth;
+        scannerCanvas.height = video.videoHeight;
+        context.drawImage(video, 0, 0, scannerCanvas.width, scannerCanvas.height);
+        const image = context.getImageData(0, 0, scannerCanvas.width, scannerCanvas.height);
+        const result = decoder(image.data, image.width, image.height, { inversionAttempts: "attemptBoth" });
+        if (result?.data) {
+          try {
+            acceptScannedInvite(result.data);
+            notifyUi();
+            return;
+          } catch (error) {
+            scannerMessage = error.message || "That QR code could not be used for Questify pairing.";
+            const message = document.getElementById("sync-scanner-message");
+            if (message) message.textContent = scannerMessage;
+          }
+        }
+      }
+    }
+    scannerFrame = requestAnimationFrame(scanScannerFrame);
+  }
+
+  async function startScanner() {
+    if (scannerOpen || scannerStarting) return;
+    const requestId = ++scannerRequestId;
+    scannerOpen = true;
+    scannerStarting = true;
+    scannerMessage = "Allow camera access to scan a pairing QR code.";
+    notifyUi();
+    document.querySelector(".device-sync__scanner")?.scrollIntoView({ block: "center" });
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        throw new Error("Camera scanning requires a supported browser and a secure HTTPS connection.");
+      }
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: { facingMode: { ideal: "environment" } },
+      });
+      if (!scannerOpen || requestId !== scannerRequestId) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      scannerStream = stream;
+      scannerMessage = "Loading the on-device QR reader…";
+      const message = document.getElementById("sync-scanner-message");
+      if (message) message.textContent = scannerMessage;
+      const video = document.getElementById("sync-scanner-video");
+      if (video) {
+        video.srcObject = stream;
+        await video.play();
+      }
+      await loadScript(JSQR_URL, "jsQR");
+      if (!scannerOpen || requestId !== scannerRequestId) return;
+      scannerStarting = false;
+      scannerMessage = "Point your camera at the pairing QR code.";
+      scannerCanvas = document.createElement("canvas");
+      if (message) message.textContent = scannerMessage;
+      scannerFrame = requestAnimationFrame(scanScannerFrame);
+    } catch (error) {
+      if (!scannerOpen || requestId !== scannerRequestId) return;
+      stopScanner();
+      const message = error?.name === "NotAllowedError"
+        ? "Camera access was denied. Allow camera access in your browser and try again."
+        : error?.name === "NotFoundError"
+        ? "No camera was found on this device."
+        : error.message || "Questify couldn't start the QR scanner.";
+      scannerMessage = "";
+      setStatus("error", message);
+    }
+  }
+
   function readOwner() {
     try {
       return JSON.parse(localStorage.getItem(OWNER_KEY) || "null");
@@ -721,14 +931,22 @@
   }
 
   function releaseSyncTab() {
+    connectionRequested = false;
+    reconnectAttempt = 0;
+    if (reconnectTimeout) clearTimeout(reconnectTimeout);
+    reconnectTimeout = null;
+    stopScanner();
+    stopInviteExpiryTimer();
     if (ownerHeartbeat) clearInterval(ownerHeartbeat);
     ownerHeartbeat = null;
     if (ownsSyncTab && readOwner()?.tabId === TAB_ID) {
       localStorage.removeItem(OWNER_KEY);
     }
     ownsSyncTab = false;
-    peer?.destroy();
+    const activePeer = peer;
     peer = null;
+    peerReady = null;
+    activePeer?.destroy();
   }
 
   function getPairedDevice(deviceId) {
@@ -755,7 +973,7 @@
   }
 
   function connectToKnownDevices() {
-    if (!peer || peer.destroyed) return;
+    if (!peer?.open || peer.destroyed) return;
     for (const device of metadata.pairedDevices) {
       if (device.peerId === metadata.deviceId || connections.has(device.deviceId)) continue;
       const connection = peer.connect(device.peerId, { reliable: true });
@@ -763,71 +981,184 @@
     }
   }
 
-  function scheduleReconnect() {
-    if (reconnectTimeout) clearTimeout(reconnectTimeout);
+  function updatePairedConnectionStatus(connectedMessage) {
+    const total = metadata.pairedDevices.length;
+    if (!total) return;
+    const connected = metadata.pairedDevices.filter((device) => {
+      const connection = connections.get(device.deviceId);
+      return connection?.open && connection._questifyPaired;
+    }).length;
+    if (connected < total) {
+      const message = connected
+        ? `Connected to ${connected} of ${total} paired devices. Questify is retrying the rest automatically.`
+        : total === 1
+          ? "Your paired device is offline. Questify will keep retrying automatically while this page is open."
+          : `None of your ${total} paired devices are online. Questify will keep retrying automatically while this page is open.`;
+      setStatus("reconnecting", message);
+      return;
+    }
+    setStatus("connected", connectedMessage);
+  }
+
+  function scheduleReconnect(delayOverride = null) {
+    if (!connectionRequested || reconnectTimeout) return;
+    const delay = delayOverride === null
+      ? Math.min(RECONNECT_BASE_DELAY_MS * (2 ** reconnectAttempt), RECONNECT_MAX_DELAY_MS)
+      : delayOverride;
+    reconnectAttempt = Math.min(reconnectAttempt + 1, 4);
+    setStatus("reconnecting", `Questify will retry the connection in ${Math.max(1, Math.ceil(delay / 1000))} seconds.`);
     reconnectTimeout = setTimeout(() => {
       reconnectTimeout = null;
-      if (peer?.open) connectToKnownDevices();
-    }, 5000);
+      if (!connectionRequested) return;
+      if (peer?.open) {
+        reconnectAttempt = 0;
+        connectToKnownDevices();
+        if (inviteTokenFromUrl && !inviteConnection) startInviteConnection();
+        return;
+      }
+      if (peer && !peer.destroyed) {
+        if (peer.disconnected) {
+          try {
+            peer.reconnect();
+          } catch (error) {
+            console.error("Could not reconnect to the PeerJS signaling service:", error);
+          }
+        }
+        scheduleReconnect();
+        return;
+      }
+      peerReady = null;
+      startPeer().then(() => {
+        reconnectAttempt = 0;
+        connectToKnownDevices();
+      }).catch((error) => {
+        console.error("Automatic device sync retry failed:", error);
+      });
+    }, delay);
+  }
+
+  function waitForPeerOpen(peerInstance) {
+    if (peerInstance.open) return Promise.resolve(peerInstance);
+    return new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error("The signaling service did not respond in time.")), 15000);
+      peerInstance.once("open", () => {
+        clearTimeout(timeout);
+        resolve(peerInstance);
+      });
+      peerInstance.once("error", (error) => {
+        clearTimeout(timeout);
+        reject(error);
+      });
+    });
+  }
+
+  function handlePeerStartFailure(error, failedPeer) {
+    if (peer === failedPeer) peer = null;
+    peerReady = null;
+    if (failedPeer && !failedPeer.open && !failedPeer.destroyed) failedPeer.destroy();
+    const anotherTab = error?.message?.includes("Another Questify tab is already handling");
+    if (anotherTab) {
+      setStatus("error", error.message);
+      return;
+    }
+    const message = error?.type === "unavailable-id"
+      ? "This device's sync ID is still registered. Questify will retry automatically; close any other Questify tab if it persists."
+      : "Questify couldn't connect to the signaling service. It will keep retrying while this page is open.";
+    setStatus("reconnecting", message);
+    if (connectionRequested) scheduleReconnect();
   }
 
   function startPeer() {
     ensureMetadata();
+    connectionRequested = true;
+    if (peer?.open) return Promise.resolve(peer);
+    if (peer && !peer.destroyed) {
+      if (peer.disconnected) {
+        try {
+          peer.reconnect();
+        } catch (error) {
+          console.error("Could not reconnect to the PeerJS signaling service:", error);
+          scheduleReconnect();
+        }
+      }
+      if (peerReady) return peerReady;
+      peerReady = waitForPeerOpen(peer).catch((error) => {
+        handlePeerStartFailure(error, peer);
+        throw error;
+      });
+      return peerReady;
+    }
+    if (peer?.destroyed) peer = null;
     if (peerReady) return peerReady;
     peerReady = loadScript(PEERJS_URL, "Peer").then((PeerConstructor) => {
       if (!claimSyncTab()) {
         throw new Error("Another Questify tab is already handling this device's sync connection.");
       }
       setStatus("connecting", "Connecting to the PeerJS signaling service…");
-      peer = new PeerConstructor(metadata.deviceId, { debug: 0 });
-      peer.on("open", () => {
-        setStatus("ready", "Device is available for pairing.");
+      const createdPeer = new PeerConstructor(metadata.deviceId, { debug: 0 });
+      peer = createdPeer;
+      createdPeer.on("open", () => {
+        if (peer !== createdPeer) return;
+        reconnectAttempt = 0;
+        if (reconnectTimeout) clearTimeout(reconnectTimeout);
+        reconnectTimeout = null;
+        setStatus(metadata.pairedDevices.length ? "reconnecting" : "ready",
+          metadata.pairedDevices.length
+            ? "Signaling is ready. Connecting to paired devices…"
+            : "Device is available for pairing.");
         connectToKnownDevices();
         if (inviteTokenFromUrl) startInviteConnection();
       });
-      peer.on("connection", (connection) => setupConnection(connection, null));
-      peer.on("disconnected", () => {
-        setStatus("reconnecting", "Signaling connection lost. Reconnecting…");
-        peer?.reconnect();
+      createdPeer.on("connection", (connection) => setupConnection(connection, null));
+      createdPeer.on("disconnected", () => {
+        if (peer !== createdPeer) return;
+        peerReady = null;
+        setStatus("reconnecting", "Signaling connection lost. Questify is reconnecting automatically…");
+        try {
+          createdPeer.reconnect();
+        } catch (error) {
+          console.error("Could not reconnect to the PeerJS signaling service:", error);
+        }
+        scheduleReconnect();
       });
-      peer.on("error", (error) => {
+      createdPeer.on("error", (error) => {
+        if (peer !== createdPeer) return;
         console.error("PeerJS device sync error:", error);
         const description = error?.type === "unavailable-id"
-          ? "This device's sync connection is already active. Close the other Questify tab and retry."
+          ? "This device's sync ID is still registered. Questify will retry automatically; close any other Questify tab if it persists."
           : error?.type === "network"
-          ? "The signaling service is unreachable. Check your connection and retry."
-          : "Questify couldn't establish a device sync connection. Retry from this page.";
-        setStatus("error", description);
-        if (error?.type === "peer-unavailable") scheduleReconnect();
+          ? "The signaling service is unreachable. Questify will retry automatically while this page is open."
+          : "Questify couldn't establish a device sync connection. It will retry automatically.";
+        setStatus("reconnecting", description);
+        scheduleReconnect();
       });
-      peer.on("close", () => {
-        peer = null;
-        setStatus("disconnected", "Device sync is disconnected.");
+      createdPeer.on("close", () => {
+        if (peer === createdPeer) {
+          peer = null;
+          peerReady = null;
+        }
+        if (connectionRequested) {
+          setStatus("reconnecting", "The sync connection closed. Questify is restarting it automatically…");
+          scheduleReconnect();
+        } else {
+          setStatus("disconnected", "Device sync is disconnected.");
+        }
       });
-      return new Promise((resolve, reject) => {
-        const timeout = setTimeout(() => reject(new Error("The signaling service did not respond in time.")), 15000);
-        peer.once("open", () => {
-          clearTimeout(timeout);
-          resolve(peer);
-        });
-        peer.once("error", (error) => {
-          clearTimeout(timeout);
-          reject(error);
-        });
-      });
+      return waitForPeerOpen(createdPeer);
     }).catch((error) => {
-      peerReady = null;
-      if (status !== "error") setStatus("error", error.message || "Questify couldn't start device sync.");
+      handlePeerStartFailure(error, peer);
       throw error;
     });
     return peerReady;
   }
 
   function startInviteConnection() {
-    if (!peer || !inviteTokenFromUrl) return;
+    if (!peer?.open || !inviteTokenFromUrl || inviteConnection) return;
     if (!invitePeerId || invitePeerId.length > 100) {
       setStatus("error", "This pairing link is incomplete. Ask the other device for a new QR code.");
       inviteTokenFromUrl = null;
+      inviteExpiresAt = null;
+      stopInviteExpiryTimer();
       return;
     }
     setStatus("connecting", "Connecting to the device that created this QR code…");
@@ -846,7 +1177,18 @@
 
   function setupConnection(connection, knownDevice) {
     if (!connection) return;
+    const shouldRetry = Boolean(knownDevice) || connection === inviteConnection;
+    if (shouldRetry) {
+      connection._questifyOpenTimeout = setTimeout(() => {
+        if (connection.open) return;
+        connection.close();
+        setStatus("reconnecting", "The other device did not respond yet. Questify will retry automatically.");
+        scheduleReconnect();
+      }, 15000);
+    }
     connection.on("open", () => {
+      if (connection._questifyOpenTimeout) clearTimeout(connection._questifyOpenTimeout);
+      connection._questifyOpenTimeout = null;
       const paired = knownDevice || metadata.pairedDevices.find((item) => item.peerId === connection.peer);
       if (paired) {
         connection._questifyPaired = true;
@@ -857,7 +1199,7 @@
           deviceName: getDeviceName(),
           sharedKey: paired.sharedKey,
         });
-        setStatus("connected", "Connected. Changes sync directly between your devices.");
+        updatePairedConnectionStatus("Connected. Changes sync directly between your devices.");
         return;
       }
     });
@@ -871,24 +1213,36 @@
         handleMessage(connection, data);
       } catch (error) {
         console.error("Questify rejected a device sync message:", error);
-        setStatus("error", error instanceof Error ? error.message : "A sync message could not be processed.");
+        const message = error instanceof Error ? error.message : "A sync message could not be processed.";
+        setStatus(/will reconnect/i.test(message) ? "reconnecting" : "error", message);
       }
     });
     connection.on("close", () => {
+      if (connection._questifyOpenTimeout) clearTimeout(connection._questifyOpenTimeout);
+      connection._questifyOpenTimeout = null;
+      for (const [transferId, buffer] of chunkBuffers) {
+        if (buffer.connection === connection) chunkBuffers.delete(transferId);
+      }
       const deviceId = connection._questifyDeviceId;
       if (deviceId) connections.delete(deviceId);
       if (pendingRequest?.connection === connection) pendingRequest = null;
       if (inviteConnection === connection) inviteConnection = null;
-      setStatus(metadata.pairedDevices.length ? "reconnecting" : "ready",
-        metadata.pairedDevices.length ? "A device disconnected. Questify will retry when it is available." : "Ready to pair a device.");
-      if (metadata.pairedDevices.length) {
+      const shouldReconnect = metadata.pairedDevices.length > 0 || Boolean(inviteTokenFromUrl);
+      setStatus(shouldReconnect ? "reconnecting" : "ready",
+        shouldReconnect
+          ? "A device disconnected. Questify will retry automatically while this page is open."
+          : "Ready to pair a device.");
+      if (shouldReconnect) {
         scheduleReconnect();
       }
     });
     connection.on("error", (error) => {
+      if (connection._questifyOpenTimeout) clearTimeout(connection._questifyOpenTimeout);
+      connection._questifyOpenTimeout = null;
       console.error("Questify device connection error:", error);
       if (connection._questifyDeviceId) connections.delete(connection._questifyDeviceId);
-      setStatus("error", "A device connection failed. Questify will retry when it is available.");
+      setStatus("reconnecting", "A device connection failed. Questify will retry automatically while this page is open.");
+      connection.close();
       scheduleReconnect();
     });
     if (knownDevice) {
@@ -905,31 +1259,42 @@
     }
     let buffer = chunkBuffers.get(chunk.transferId);
     if (!buffer) {
-      buffer = { total: chunk.total, parts: new Array(chunk.total), size: 0, connection };
+      buffer = { total: chunk.total, parts: new Array(chunk.total), received: 0, size: 0, connection };
       chunkBuffers.set(chunk.transferId, buffer);
     }
     if (buffer.total !== chunk.total || buffer.connection !== connection) {
       chunkBuffers.delete(chunk.transferId);
       throw new Error("The other device sent inconsistent sync data chunks.");
     }
-    if (!buffer.parts[chunk.index]) {
+    if (buffer.parts[chunk.index] === undefined) {
       buffer.parts[chunk.index] = chunk.data;
+      buffer.received += 1;
       buffer.size += chunk.data.length;
+    } else if (buffer.parts[chunk.index] !== chunk.data) {
+      chunkBuffers.delete(chunk.transferId);
+      throw new Error("The other device sent conflicting sync data chunks.");
     }
     if (buffer.size > MAX_SYNC_BYTES) {
       chunkBuffers.delete(chunk.transferId);
       throw new Error("The other device sent more data than Questify can safely sync at once.");
     }
-    if (buffer.parts.every(Boolean)) {
+    if (buffer.received === buffer.total) {
       chunkBuffers.delete(chunk.transferId);
-      handleMessage(connection, JSON.parse(buffer.parts.join("")));
+      let message;
+      try {
+        message = JSON.parse(buffer.parts.join(""));
+      } catch (error) {
+        connection.close();
+        throw new Error("A sync update arrived incomplete. Questify will reconnect and request it again.");
+      }
+      handleMessage(connection, message);
     }
   }
 
   function handleMessage(connection, message) {
     if (!message || typeof message !== "object") return;
     if (message.type === "pair-request") {
-      if (!pendingInvite || pendingInvite.expiresAt < Date.now() || message.token !== pendingInvite.token) {
+      if (!pendingInvite || pendingInvite.expiresAt <= Date.now() || message.token !== pendingInvite.token) {
         connection.send({ type: "pair-rejected", reason: "This QR code has expired. Create a new one." });
         connection.close();
         return;
@@ -958,6 +1323,8 @@
         throw new Error("The pairing response from the other device was invalid.");
       }
       inviteTokenFromUrl = null;
+      inviteExpiresAt = null;
+      stopInviteExpiryTimer();
       sessionStorage.removeItem("questify_sync_invite");
       history.replaceState(history.state, "", `${window.location.pathname}${window.location.hash}`);
       upsertPairedDevice({
@@ -972,12 +1339,14 @@
       connection._questifyDeviceId = message.deviceId;
       connections.set(message.deviceId, connection);
       connection.send({ type: "hello", deviceId: metadata.deviceId, sharedKey: message.sharedKey });
-      setStatus("connected", "Device paired. Your Questify progress is syncing now.");
+      updatePairedConnectionStatus("Device paired. Your Questify progress is syncing now.");
       sendSnapshot(connection);
       return;
     }
     if (message.type === "pair-rejected") {
       inviteTokenFromUrl = null;
+      inviteExpiresAt = null;
+      stopInviteExpiryTimer();
       sessionStorage.removeItem("questify_sync_invite");
       history.replaceState(history.state, "", `${window.location.pathname}${window.location.hash}`);
       setStatus("error", String(message.reason || "The pairing request was declined."));
@@ -996,7 +1365,7 @@
       connections.set(device.deviceId, connection);
       device.lastSeenAt = new Date().toISOString();
       persistMetadata();
-      setStatus("connected", "Connected. Changes sync directly between your devices.");
+      updatePairedConnectionStatus("Connected. Changes sync directly between your devices.");
       sendSnapshot(connection);
       return;
     }
@@ -1012,7 +1381,7 @@
         hooks.applyMergedState();
         broadcastSnapshot();
       }
-      setStatus("connected", changed
+      updatePairedConnectionStatus(changed
         ? "New progress received and merged."
         : "Connected. Your devices are up to date.");
       return;
@@ -1028,23 +1397,38 @@
     hooks = options;
     ensureMetadata();
     const query = new URLSearchParams(window.location.search);
-    let invite = query.get("syncInvite");
-    if (invite) {
-      sessionStorage.setItem("questify_sync_invite", JSON.stringify({
-        token: invite,
-        peerId: query.get("syncPeer"),
-        expiresAt: Date.now() + 10 * 60 * 1000,
-      }));
-      invitePeerId = query.get("syncPeer");
+    let invite = null;
+    if (query.get("syncInvite")) {
+      try {
+        const parsedInvite = parsePairingInvite(window.location.href);
+        invite = parsedInvite.token;
+        invitePeerId = parsedInvite.peerId;
+        inviteExpiresAt = parsedInvite.expiresAt;
+        try {
+          sessionStorage.setItem("questify_sync_invite", JSON.stringify(parsedInvite));
+        } catch (error) {
+          console.error("Could not save the pending device pairing:", error);
+        }
+      } catch (error) {
+        pairingLinkError = true;
+        setStatus("error", error.message || "This pairing link is invalid or expired.");
+      }
       history.replaceState(history.state, "", `${window.location.pathname}${window.location.hash}`);
     } else {
       try {
         const savedInvite = JSON.parse(sessionStorage.getItem("questify_sync_invite") || "null");
-        if (savedInvite?.expiresAt > Date.now()) {
+        if (savedInvite?.expiresAt > Date.now() &&
+            /^[a-f0-9]{48}$/i.test(savedInvite.token || "") &&
+            /^[A-Za-z0-9_-]{1,100}$/.test(savedInvite.peerId || "")) {
           invite = savedInvite.token;
           invitePeerId = savedInvite.peerId;
+          inviteExpiresAt = savedInvite.expiresAt;
         } else {
           sessionStorage.removeItem("questify_sync_invite");
+          if (savedInvite) {
+            pairingLinkError = true;
+            setStatus("error", "This pairing QR code is expired or invalid. Ask the other device to create a new one.");
+          }
         }
       } catch (error) {
         console.error("Could not restore the pending device pairing:", error);
@@ -1052,16 +1436,19 @@
       }
     }
     inviteTokenFromUrl = invite;
+    if (inviteTokenFromUrl) startInviteExpiryTimer();
     seedMetadata(hooks.getState());
     recordLocalChanges(hooks.getState());
     if (metadata.pairedDevices.length || inviteTokenFromUrl) {
-      startPeer().catch(() => {});
+      startPeer().catch((error) => {
+        console.error("Could not start device sync:", error);
+      });
     }
     window.addEventListener("pagehide", releaseSyncTab);
   }
 
   function shouldOpenSyncPage() {
-    return Boolean(inviteTokenFromUrl);
+    return Boolean(inviteTokenFromUrl || pairingLinkError);
   }
 
   function onStateSaved(source) {
@@ -1078,16 +1465,17 @@
     return startPeer().then(() => loadScript(QRCODE_URL, "QRCode")).then((QRCode) => {
       if (!peer || !peer.open) throw new Error("The signaling service is not ready yet. Try again in a moment.");
       const token = randomHex(24);
-      const expiresAt = Date.now() + 5 * 60 * 1000;
+      const expiresAt = Date.now() + INVITE_LIFETIME_MS;
       pendingInvite = { token, expiresAt };
       const url = new URL(window.location.pathname, window.location.origin);
       url.searchParams.set("syncInvite", token);
       url.searchParams.set("syncPeer", metadata.deviceId);
+      url.searchParams.set("syncExpires", String(expiresAt));
       const container = document.getElementById("sync-qr-code");
       if (!container) throw new Error("The pairing QR code area is unavailable. Reopen Sync Devices and retry.");
       pairingQrUrl = url.toString();
-      setStatus("ready", "QR code ready. Scan it with the other device's camera, then approve that device here.");
-      hooks.onUiChange?.();
+      setStatus("ready", "QR code ready. Scan it with the other device's camera or Questify's scanner, then approve that device here.");
+      startInviteExpiryTimer();
       requestAnimationFrame(() => renderQrCode(QRCode));
       return true;
     });
@@ -1100,8 +1488,8 @@
     container.replaceChildren();
     new QRCode(container, {
       text: pairingQrUrl,
-      width: 240,
-      height: 240,
+      width: 320,
+      height: 320,
       correctLevel: QRCode.CorrectLevel.M,
     });
     const link = document.getElementById("sync-pairing-url");
@@ -1109,7 +1497,7 @@
   }
 
   function approveRequest() {
-    if (!pendingRequest || !pendingInvite || pendingInvite.expiresAt < Date.now()) {
+    if (!pendingRequest || !pendingInvite || pendingInvite.expiresAt <= Date.now()) {
       setStatus("error", "This pairing request has expired. Create a new QR code.");
       return;
     }
@@ -1117,6 +1505,7 @@
     const sharedKey = randomHex(32);
     pendingInvite = null;
     pendingRequest = null;
+    stopInviteExpiryTimer();
     upsertPairedDevice({
       deviceId: request.deviceId,
       peerId: request.peerId,
@@ -1186,15 +1575,54 @@
     inviteConnection = null;
     inviteTokenFromUrl = null;
     invitePeerId = null;
+    inviteExpiresAt = null;
+    pairingLinkError = false;
     pairingQrUrl = "";
     setStatus("idle", "This browser has been unpaired. Other devices keep their own saved progress.");
   }
 
   function retry() {
-    peerReady = null;
-    peer?.destroy();
-    peer = null;
-    startPeer().then(connectToKnownDevices).catch(() => {});
+    connectionRequested = true;
+    reconnectAttempt = 0;
+    if (reconnectTimeout) clearTimeout(reconnectTimeout);
+    reconnectTimeout = null;
+
+    if (peer?.open) {
+      const connectedCount = [...connections.values()].filter((connection) => connection.open && connection._questifyPaired).length;
+      connectToKnownDevices();
+      if (inviteTokenFromUrl && !inviteConnection) startInviteConnection();
+      if (metadata.pairedDevices.length && connectedCount < metadata.pairedDevices.length) {
+        setStatus("reconnecting", "Trying your paired devices again. Questify will keep retrying automatically.");
+        scheduleReconnect(5000);
+      } else {
+        setStatus(metadata.pairedDevices.length ? "connected" : "ready",
+          metadata.pairedDevices.length
+            ? "Your paired devices are connected. Progress syncs automatically."
+            : "Questify is ready to pair a device.");
+      }
+      return Promise.resolve();
+    }
+
+    if (peer && !peer.destroyed) {
+      setStatus("reconnecting", "Trying to restore the signaling connection without replacing this device's ID…");
+      if (peer.disconnected) {
+        try {
+          peer.reconnect();
+        } catch (error) {
+          console.error("Could not reconnect to the PeerJS signaling service:", error);
+        }
+      }
+      scheduleReconnect(1000);
+      return Promise.resolve();
+    }
+
+    const connectionAttempt = peerReady || startPeer();
+    return connectionAttempt.then(() => {
+      reconnectAttempt = 0;
+      connectToKnownDevices();
+    }).catch((error) => {
+      console.error("Manual device sync retry failed:", error);
+    });
   }
 
   function getViewState() {
@@ -1208,8 +1636,11 @@
         deviceName: pendingRequest.deviceName,
         deviceId: pendingRequest.deviceId,
       } : null,
-      inviteExpiresAt: pendingInvite?.expiresAt || null,
+      inviteExpiresAt: getActiveInviteExpiry(),
       hasInvite: Boolean(inviteTokenFromUrl),
+      scannerOpen,
+      scannerMessage,
+      retrying: status === "reconnecting" || status === "connecting" || Boolean(reconnectTimeout),
       peerReady: Boolean(peer?.open),
       diagnostics: {
         deviceId: metadata.deviceId,
@@ -1224,17 +1655,21 @@
   function renderPage() {
     const view = getViewState();
     const deviceRows = view.pairedDevices.length
-      ? view.pairedDevices.map((device) => `
-        <li class="device-sync__device">
-          <div class="device-sync__device-icon" aria-hidden="true">⌁</div>
-          <div class="device-sync__device-copy">
-            <strong>${escapeHTML(device.name || "Questify device")}</strong>
-            <span>${device.lastSeenAt ? `Last connected ${escapeHTML(new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(device.lastSeenAt)))}` : "Waiting for this device"}</span>
-          </div>
-          <span class="device-sync__connection ${connections.get(device.deviceId)?.open ? "is-connected" : ""}">${connections.get(device.deviceId)?.open ? "Connected" : "Offline"}</span>
-          <button type="button" class="btn-secondary btn-sm" data-sync-remove="${escapeAttribute(device.deviceId)}">Remove</button>
-        </li>
-      `).join("")
+      ? view.pairedDevices.map((device) => {
+        const connected = Boolean(connections.get(device.deviceId)?.open);
+        const retrying = !connected && view.retrying;
+        return `
+          <li class="device-sync__device">
+            <div class="device-sync__device-icon" aria-hidden="true">⌁</div>
+            <div class="device-sync__device-copy">
+              <strong>${escapeHTML(device.name || "Questify device")}</strong>
+              <span>${device.lastSeenAt ? `Last connected ${escapeHTML(new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(device.lastSeenAt)))}` : "Waiting for this device"}</span>
+            </div>
+            <span class="device-sync__connection ${connected ? "is-connected" : retrying ? "is-retrying" : ""}">${connected ? "Connected" : retrying ? "Offline - retrying" : "Offline"}</span>
+            <button type="button" class="btn-secondary btn-sm" data-sync-remove="${escapeAttribute(device.deviceId)}">Remove</button>
+          </li>
+        `;
+      }).join("")
       : `<li class="device-sync__empty">No other devices are paired yet.</li>`;
 
     return `
@@ -1243,7 +1678,7 @@
           <div>
             <p class="dashboard-section__eyebrow">YOUR PROGRESS, ON YOUR DEVICES</p>
             <h2 id="device-sync-title">Sync Devices</h2>
-            <p>Pair your phone and computer once. When both are online, Questify shares your habits, check-ins, challenges, saved notes, and progress directly between them.</p>
+            <p>Pair your phone and computer once. Progress syncs directly while both devices are online; Questify retries automatically while this page is open.</p>
           </div>
           <span class="device-sync__status" data-state="${escapeAttribute(view.status)}">
             <span aria-hidden="true"></span>${escapeHTML(view.status === "connected" ? "Connected" : view.status === "approval" ? "Approval needed" : view.status === "error" ? "Needs attention" : view.status === "reconnecting" ? "Reconnecting" : view.status === "connecting" ? "Connecting" : "Ready")}
@@ -1258,7 +1693,7 @@
             <div>
               <p class="dashboard-section__eyebrow">PAIRING REQUEST</p>
               <h3 id="device-sync-join-title">Connecting to your other device</h3>
-              <p>Keep this page open while the device that displayed the QR code approves the connection.</p>
+              <p>Keep this page open while the other device approves the connection.${view.inviteExpiresAt ? ` This code expires in <strong id="sync-invite-countdown">${formatCountdown(view.inviteExpiresAt)}</strong>.` : ""}</p>
             </div>
           </section>
         ` : ""}
@@ -1287,19 +1722,31 @@
                 <h3 id="device-sync-pair-title">${view.pairedDevices.length ? "Pair another device" : "Start with your other device"}</h3>
               </div>
             </div>
-            <p>Display a temporary QR code here, then scan it with the other device's camera. No camera access is needed by Questify.</p>
+            <p>Create a temporary code on this device, then scan it with your other device. Or scan another device's code here using Questify's built-in camera scanner.</p>
             <label class="device-sync__label" for="sync-device-name">Name this device</label>
             <div class="device-sync__name-row">
               <input id="sync-device-name" type="text" maxlength="40" value="${escapeAttribute(view.deviceName)}" autocomplete="off">
               <button type="button" class="btn-secondary btn-sm" data-sync-action="save-name">Save name</button>
             </div>
             <button type="button" class="btn device-sync__create" data-sync-action="create-qr">Create pairing QR code</button>
+            <button type="button" class="btn-secondary device-sync__scan" data-sync-action="scan-qr">Scan pairing QR with Questify</button>
+            ${view.scannerOpen ? `
+              <section class="device-sync__scanner" aria-label="Questify QR scanner">
+                <div class="device-sync__scanner-view">
+                  <video id="sync-scanner-video" autoplay playsinline muted aria-label="Camera preview for pairing QR code"></video>
+                  <span class="device-sync__scanner-guide" aria-hidden="true"></span>
+                </div>
+                <p id="sync-scanner-message" role="status" aria-live="polite">${escapeHTML(view.scannerMessage)}</p>
+                <button type="button" class="btn-secondary btn-sm" data-sync-action="stop-scan">Stop scanning</button>
+              </section>
+            ` : ""}
             <div class="device-sync__qr-wrap">
+              ${view.inviteExpiresAt && !view.hasInvite ? `<p class="device-sync__expiry">Time remaining: <strong id="sync-invite-countdown">${formatCountdown(view.inviteExpiresAt)}</strong></p>` : ""}
               <div id="sync-qr-code" class="device-sync__qr" aria-label="Temporary device pairing QR code"></div>
-              <p class="text-muted">QR codes expire after five minutes and pair only after you approve the other device.</p>
+              <p class="text-muted">${view.inviteExpiresAt ? "Pairing code expires in ten minutes. Approve the other device to finish pairing." : "Pairing codes expire after ten minutes and pair only after you approve the other device."}</p>
               <details>
                 <summary>Can't scan the QR code?</summary>
-                <p>Open the QR code's link on the other device. Avoid sharing it with anyone else.</p>
+                <p>Open Sync Devices on the other device to use Questify's built-in scanner, or open the QR code's link there. Avoid sharing it with anyone else.</p>
                 <code id="sync-pairing-url"></code>
               </details>
             </div>
@@ -1314,7 +1761,10 @@
               </div>
             </div>
             <ul class="device-sync__device-list">${deviceRows}</ul>
-            <button type="button" class="btn-secondary btn-sm" data-sync-action="retry">Reconnect devices</button>
+            ${view.pairedDevices.length ? `
+              <p class="device-sync__retry-note">Offline devices reconnect automatically while Questify is open on both devices. You can also start a retry now.</p>
+              <button type="button" class="btn-secondary btn-sm" data-sync-action="retry">Retry connection now</button>
+            ` : ""}
           </section>
         </div>
 
@@ -1328,6 +1778,19 @@
 
   function attachHandlers() {
     if (pairingQrUrl && global.QRCode) renderQrCode();
+    if (scannerOpen && scannerStream) {
+      const video = document.getElementById("sync-scanner-video");
+      if (video && video.srcObject !== scannerStream) {
+        video.srcObject = scannerStream;
+        video.play().catch((error) => {
+          if (error?.name === "AbortError") return;
+          console.error("Could not start the QR scanner preview:", error);
+          scannerMessage = "The camera opened, but its preview could not start. Check your browser's camera settings.";
+          const message = document.getElementById("sync-scanner-message");
+          if (message) message.textContent = scannerMessage;
+        });
+      }
+    }
     document.querySelectorAll("[data-sync-action]").forEach((button) => {
       button.addEventListener("click", async () => {
         const action = button.dataset.syncAction;
@@ -1335,6 +1798,12 @@
           if (action === "create-qr") {
             button.disabled = true;
             await createInvite();
+          } else if (action === "scan-qr") {
+            await startScanner();
+          } else if (action === "stop-scan") {
+            stopScanner();
+            scannerMessage = "";
+            setStatus(status, "QR scanner closed.");
           } else if (action === "approve") {
             approveRequest();
           } else if (action === "reject") {
@@ -1371,5 +1840,6 @@
     attachHandlers,
     getViewState,
     forgetDevice,
+    stopScanner,
   };
 })();

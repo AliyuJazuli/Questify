@@ -15,5 +15,6 @@ Questify helps people build routines with habit check-ins, streaks, XP, levels, 
 
 - Questify is free to use and does not require an account.
 - Habit, challenge, and progress data is stored in the user's browser and does not sync to a Questify account.
+- Optional device sync pairs browsers with a 10-minute QR code; selected progress transfers peer-to-peer, and reconnection retries while both browsers are open. Offline changes stay on their original device until peers reconnect.
 - The installable web app can work offline after its application files are cached.
 - Product features and availability may change; consult the app and linked policy pages for current details.

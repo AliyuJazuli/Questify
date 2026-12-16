@@ -20,7 +20,7 @@ Questify is an offline-first, gamified daily challenge and habit tracker. It hel
 - Navigate with a collapsible desktop sidebar, adaptive tablet rail, and a floating five-item bottom bar with direct Challenges access and a More menu for secondary pages
 - Jump from the dashboard into the Lock In focus-session setup with a prominent focus card
 - Personalize the experience with profile and settings views
-- Optionally pair two or more devices with a QR code and sync habits, check-ins, challenges, saved notes, and progress peer-to-peer
+- Optionally pair two or more devices with a 10-minute QR code; scan with Questify or your camera app, then sync habits, check-ins, challenges, saved notes, and progress peer-to-peer with automatic reconnection while both browsers are open
 - Export and import JSON backups of habits, challenges, notes, settings, and progress; importing replaces local data after confirmation
 - Take an updated guided tour of Daily Review, synced habit tracking, Lock In, Sticky Notes, badges, Profile, and Settings
 - Choose from six themes with distinct typography and visual treatments; Aurora is the default unless you choose another theme
@@ -41,7 +41,7 @@ Questify is an offline-first, gamified daily challenge and habit tracker. It hel
 
 ## Run locally
 
-Questify has no build step or bundled package dependencies. Optional device sync requires an internet connection to load its PeerJS and QR-code scripts and reach the PeerJS signaling service; normal local features continue to work offline.
+Questify has no build step or bundled package dependencies. Optional device sync requires an internet connection to load PeerJS and QR-code scripts and reach the PeerJS signaling service. The built-in QR scanner requests camera access only after you start it and loads its QR decoder on demand; decoding happens locally in the browser. Normal local features continue to work offline.
 
 1. Clone the repository.
 2. Serve the folder through any local static-file server.
@@ -81,7 +81,7 @@ Google decides when and whether a submitted URL appears in search results; reque
 
 ## Privacy and notifications
 
-Questify stores the profile, habits, challenges, check-ins, progress, preferences, and current legal-document acceptance in the current browser's local storage. It has no account or Questify user-data backend. Users can optionally pair devices; selected progress transfers directly through an encrypted WebRTC data channel while both browsers are online. A third-party PeerJS signaling service coordinates connection setup and can process connection metadata, but does not store progress. Offline changes remain on-device until peers reconnect, and syncing stops when the browser is closed. The service worker caches app files for offline use. See [About Questify](./about.html), [Privacy Policy](./privacy.html), and [Terms of Service](./terms.html) for details, including the Google Fonts resource loaded while online.
+Questify stores the profile, habits, challenges, check-ins, progress, preferences, and current legal-document acceptance in the current browser's local storage. It has no account or Questify user-data backend. Users can optionally pair devices; selected progress transfers directly through an encrypted WebRTC data channel while both browsers are online. Questify automatically retries failed connections while the page is open. A third-party PeerJS signaling service coordinates connection setup and can process connection metadata, but does not store progress. Offline changes remain on-device until peers reconnect, and syncing stops when the browser is closed. The service worker caches app files for offline use. See [About Questify](./about.html), [Privacy Policy](./privacy.html), and [Terms of Service](./terms.html) for details, including the Google Fonts resource loaded while online.
 
 Daily browser reminders are opt-in and require browser notification permission. Quiet focus suppresses new Questify toasts, notification-log entries, and browser reminders during a Lock In session; it cannot recall notifications already delivered. A PWA cannot pause notifications from other apps or system-level alerts, and there is no browser permission that grants this ability. To silence all apps, turn on your device's Do Not Disturb/Focus mode separately; integrating that control would require a native app and platform APIs where available.
 
