@@ -3858,10 +3858,10 @@ html.app-is-loading .startup-screen {
   --radius-lg: 24px;
   --shadow-card: 0 14px 38px rgba(2, 10, 20, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.055);
   --glass-blur: blur(16px) saturate(120%);
-  --app-card-background: linear-gradient(155deg, var(--color-surface), var(--color-surface-alt));
-  --app-card-border: var(--color-border-glass);
-  --app-card-shadow: var(--shadow-card), inset 0 1px 0 rgba(255, 255, 255, 0.14);
-  --app-card-backdrop: var(--glass-blur);
+  --app-card-background: color-mix(in srgb, var(--color-card-surface) 78%, transparent);
+  --app-card-border: color-mix(in srgb, var(--color-border-glass) 94%, var(--brand-accent) 6%);
+  --app-card-shadow: var(--shadow-card);
+  --app-card-backdrop: blur(8px) saturate(108%);
 }
 
 [data-theme="ocean"] {
@@ -7950,37 +7950,9 @@ a:focus-visible,
 }
 
 /* Each palette also carries its own typography and component character. */
-[data-theme="ocean"] {
-  --app-card-background:
-    radial-gradient(ellipse at 100% 0%, rgba(56, 189, 248, 0.08), transparent 48%),
-    linear-gradient(155deg, rgba(17, 43, 62, 0.92), rgba(13, 35, 52, 0.88));
-  --app-card-border: color-mix(in srgb, rgba(56, 189, 248, 0.2) 92%, var(--brand-accent) 8%);
-}
-
 [data-theme="ocean"] .app-nav,
 [data-theme="ocean"] .app-nav__btn.is-active {
   border-color: rgba(56, 189, 248, 0.24);
-}
-
-[data-theme="aurora"] {
-  --app-card-background:
-    linear-gradient(135deg, rgba(255, 255, 255, 0.72), rgba(255, 255, 255, 0.08) 34%, transparent 58%),
-    radial-gradient(ellipse at 100% 0%, rgba(98, 194, 218, 0.18), transparent 56%),
-    linear-gradient(155deg, rgba(255, 255, 255, 0.48), rgba(207, 231, 245, 0.3));
-  --app-card-border: color-mix(in srgb, rgba(255, 255, 255, 0.72) 92%, var(--brand-accent) 8%);
-  --app-card-shadow:
-    0 18px 42px rgba(34, 91, 128, 0.15),
-    inset 0 1px 0 rgba(255, 255, 255, 0.86),
-    inset 0 -1px 0 rgba(40, 107, 155, 0.08);
-}
-
-[data-theme="forest"] {
-  --app-card-background:
-    radial-gradient(ellipse at 100% 0%, rgba(152, 170, 96, 0.14), transparent 50%),
-    linear-gradient(145deg, rgba(255, 254, 246, 0.96), rgba(230, 232, 214, 0.92));
-  --app-card-border: color-mix(in srgb, rgba(83, 107, 52, 0.24) 92%, var(--brand-accent) 8%);
-  --app-card-shadow: 0 10px 26px rgba(66, 75, 40, 0.1);
-  --app-card-backdrop: blur(8px) saturate(105%);
 }
 
 [data-theme="forest"] h1,
@@ -7989,48 +7961,15 @@ a:focus-visible,
   letter-spacing: -0.035em;
 }
 
-[data-theme="sunset"] {
-  --app-card-background:
-    radial-gradient(ellipse at 100% 0%, rgba(251, 139, 104, 0.1), transparent 48%),
-    linear-gradient(155deg, rgba(255, 255, 255, 0.86), rgba(255, 229, 210, 0.8));
-  --app-card-border: color-mix(in srgb, rgba(169, 78, 55, 0.2) 92%, var(--brand-accent) 8%);
-  --app-card-shadow: 0 12px 30px rgba(107, 57, 39, 0.09);
-}
-
 [data-theme="sunset"] .btn,
 [data-theme="sunset"] .app-nav__btn.is-active {
   border-radius: 999px;
-}
-
-[data-theme="lavender"] {
-  --app-card-background:
-    linear-gradient(135deg, rgba(255, 255, 255, 0.24), rgba(255, 255, 255, 0.04) 34%, transparent 58%),
-    radial-gradient(ellipse at 100% 0%, rgba(196, 167, 255, 0.2), transparent 52%),
-    linear-gradient(155deg, rgba(72, 59, 104, 0.48), rgba(35, 29, 55, 0.34));
-  --app-card-border: color-mix(in srgb, rgba(226, 212, 255, 0.5) 92%, var(--brand-accent) 8%);
-  --app-card-shadow:
-    0 20px 46px rgba(10, 7, 22, 0.38),
-    inset 0 1px 0 rgba(255, 255, 255, 0.24),
-    inset 0 -1px 0 rgba(196, 167, 255, 0.12);
 }
 
 [data-theme="lavender"] h1,
 [data-theme="lavender"] h2,
 [data-theme="lavender"] h3 {
   letter-spacing: -0.035em;
-}
-
-[data-theme="midnight"] {
-  --app-card-background:
-    linear-gradient(135deg, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.025) 34%, transparent 58%),
-    radial-gradient(ellipse at 100% 0%, color-mix(in srgb, var(--brand-accent-light) 7%, transparent), transparent 54%),
-    linear-gradient(145deg, color-mix(in srgb, var(--color-surface-solid) 94%, white 6%), color-mix(in srgb, var(--color-surface) 92%, transparent));
-  --app-card-border: color-mix(in srgb, var(--color-border-glass) 90%, var(--brand-accent) 10%);
-  --app-card-shadow:
-    0 18px 40px rgba(2, 6, 23, 0.32),
-    inset 0 1px 0 rgba(255, 255, 255, 0.08),
-    inset 0 -1px 0 color-mix(in srgb, var(--brand-accent-light) 4%, transparent);
-  --app-card-backdrop: var(--glass-blur);
 }
 
 [data-theme="midnight"] .app-nav__btn.is-active {
@@ -19068,6 +19007,7 @@ body.has-pinned-timer.has-pinned-note .questify-pip-layout .lockin-pip__clock {
 }
 
 html[data-theme] :is(
+  .card:not(.onboarding-tour-bubble):not(.tour-highlight),
   .today-summary-card,
   .dashboard-habit-summary,
   .dashboard-badges-card,
@@ -19099,6 +19039,7 @@ html {
 
 @supports not (backdrop-filter: blur(1px)) {
   html[data-theme] :is(
+    .card:not(.onboarding-tour-bubble):not(.tour-highlight),
     .today-summary-card,
     .dashboard-habit-summary,
     .dashboard-badges-card,
@@ -19122,6 +19063,7 @@ html {
 @media (max-width: 760px) {
   html[data-theme] .card,
   html[data-theme] :is(
+    .card:not(.onboarding-tour-bubble):not(.tour-highlight),
     .today-summary-card,
     .dashboard-habit-summary,
     .dashboard-badges-card,
