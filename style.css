@@ -19677,8 +19677,7 @@ details[open] > .mobile-disclosure-summary::after {
 .habit-analytics-disclosure,
 .habit-week-disclosure,
 .profile-weekly-disclosure,
-.badge-tier-disclosure,
-.settings-mobile-disclosure {
+.badge-tier-disclosure {
   display: grid;
   gap: 0.75rem;
   min-width: 0;
@@ -19952,16 +19951,6 @@ details[open] > .mobile-disclosure-summary::after {
   display: none;
 }
 
-.settings-mobile-disclosure__content {
-  display: grid;
-  gap: 0.8rem;
-  min-width: 0;
-}
-
-.settings-mobile-disclosure__content > .settings-section {
-  margin: 0;
-}
-
 .device-sync__how > .device-sync__how-heading {
   display: flex;
   width: 100%;
@@ -20232,14 +20221,6 @@ details[open] > .mobile-disclosure-summary::after {
     color: var(--color-text-muted);
     font-size: 0.78rem;
     line-height: 1.45;
-  }
-
-  .settings-mobile-disclosure {
-    gap: 0.55rem;
-  }
-
-  .settings-mobile-disclosure__content > .settings-section {
-    padding: 0.9rem;
   }
 
   .device-sync__how {

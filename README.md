@@ -64,6 +64,8 @@ To deploy commits automatically, connect this GitHub repository (`AliyuJazuli/Qu
 
 Netlify must be authorized to access the GitHub repository. Do not add Netlify access tokens to the repository.
 
+Before deploying cached app changes, increment `CACHE_NAME` in `service-worker.js`. Netlify serves that file with revalidation headers, and the app checks for a new worker while open.
+
 ## Search indexing and social sharing
 
 The public app URL is `https://questify-hydev.netlify.app/`. The homepage defines its canonical URL, search description, Open Graph and X/Twitter share metadata, and `WebApplication` structured data in `index.html`. The social preview uses the 1200 x 630 `social-preview.png` image. The crawlable `about.html` page is the feature guide for habits, streaks, calendar analytics, challenges, focus tools, themes, offline use, and optional device sync; it links to the interactive app and legal pages. The Privacy Policy and Terms of Service also have their own page metadata.

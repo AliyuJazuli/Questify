@@ -64,7 +64,7 @@ const FLOATING_POPUP_INDEX_KEY = "questify_floating_popup_ids";
 const FLOATING_POPUP_KEY_PREFIX = "questify_floating_popup_";
 const UPDATE_REMINDER_STORAGE_KEY = "questify_update_prompt_dismissed_at";
 const UPDATE_REMINDER_INTERVAL_MS = 30 * 24 * 60 * 60 * 1000;
-const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const UPDATE_CHECK_INTERVAL_MS = 15 * 60 * 1000;
 const appWindowId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 const lockInStateChannel = "BroadcastChannel" in window
   ? new BroadcastChannel("questify-lockin-state")
@@ -9352,11 +9352,6 @@ const views = {
       </div>
     </section>
 
-    <details class="settings-mobile-disclosure" ${getMobileDisclosureAttributes("settings-device-data")}>
-      <summary class="mobile-disclosure-summary">
-        <span><strong>Devices &amp; data</strong><small>Updates, backups, and device sync</small></span>
-      </summary>
-      <div class="settings-mobile-disclosure__content">
     <div class="settings-section card settings-update-card">
       <div class="settings-row">
         <div>
@@ -9381,14 +9376,7 @@ const views = {
       </div>
       <p id="data-backup-status" class="text-muted" role="status" aria-live="polite"></p>
     </section>
-      </div>
-    </details>
 
-    <details class="settings-mobile-disclosure" ${getMobileDisclosureAttributes("settings-personalization")}>
-      <summary class="mobile-disclosure-summary">
-        <span><strong>Appearance &amp; routine</strong><small>Theme, text, calendar, and daily goal</small></span>
-      </summary>
-      <div class="settings-mobile-disclosure__content">
     <section class="settings-section card" aria-labelledby="appearance-preferences-title">
       <div class="settings-card-heading">
         <h3 id="appearance-preferences-title">Appearance</h3>
@@ -9496,14 +9484,7 @@ const views = {
         />
       </div>
     </section>
-      </div>
-    </details>
 
-    <details class="settings-mobile-disclosure" ${getMobileDisclosureAttributes("settings-more")}>
-      <summary class="mobile-disclosure-summary">
-        <span><strong>Notifications &amp; more</strong><small>Reminders, privacy, walkthrough, and account actions</small></span>
-      </summary>
-      <div class="settings-mobile-disclosure__content">
     <section class="settings-section card" aria-labelledby="settings-feedback-title">
       <div class="settings-card-heading">
         <h3 id="settings-feedback-title">Notifications &amp; feedback</h3>
@@ -9659,8 +9640,6 @@ const views = {
         </div>
       ` : ""}
     </div>
-      </div>
-    </details>
   `,
 };
 
@@ -11241,12 +11220,16 @@ function initPullToRefresh() {
 }
 
 async function checkForAvailableAppUpdate(registration) {
-  if (!navigator.onLine || !registration ||
-      Date.now() - lastBackgroundUpdateCheckAt < 5 * 60 * 1000) return;
+  if (!registration) return;
+  if (registration.waiting) {
+    maybeShowAvailableAppUpdate(registration);
+    return;
+  }
+  if (!navigator.onLine || Date.now() - lastBackgroundUpdateCheckAt < 5 * 60 * 1000) return;
   lastBackgroundUpdateCheckAt = Date.now();
   try {
     await registration.update();
-    maybeShowAvailableAppUpdate(registration);
+    if (registration.waiting) maybeShowAvailableAppUpdate(registration, true);
   } catch (error) {
     console.warn("Background check for a Questify update failed:", error);
   }
@@ -11260,10 +11243,12 @@ function initServiceWorkerUpdateNotifications() {
     const watchInstallingWorker = (worker) => {
       if (!worker) return;
       worker.addEventListener("statechange", () => {
-        if (worker.state === "installed" &&
-            registration.waiting &&
-            navigator.serviceWorker.controller) {
-          maybeShowAvailableAppUpdate(registration, true);
+        if (worker.state === "installed" && navigator.serviceWorker.controller) {
+          window.setTimeout(() => {
+            if (registration.waiting === worker) maybeShowAvailableAppUpdate(registration, true);
+          }, 0);
+        } else if (worker.state === "redundant") {
+          console.warn("A Questify update worker became redundant before it could be installed.");
         }
       });
     };
@@ -11335,6 +11320,10 @@ function activateAppUpdate(registration, button) {
 function showAppUpdatePrompt(registration, button) {
   appUpdateRegistration = registration;
   closeAppUpdatePrompt();
+  if (button) {
+    button.disabled = false;
+    button.textContent = "Check for updates";
+  }
   appUpdatePrompt = document.createElement("dialog");
   appUpdatePrompt.className = "app-update-dialog";
   appUpdatePrompt.setAttribute("aria-labelledby", "app-update-dialog-title");
@@ -11370,7 +11359,10 @@ function showAppUpdatePrompt(registration, button) {
 }
 
 function waitForServiceWorkerInstall(worker) {
-  if (["installed", "activated", "redundant"].includes(worker.state)) return Promise.resolve();
+  if (worker.state === "redundant") {
+    return Promise.reject(new Error("Questify couldn't install the update. Check your connection and try again."));
+  }
+  if (["installed", "activated"].includes(worker.state)) return Promise.resolve(worker);
   return new Promise((resolve, reject) => {
     const timeoutId = setTimeout(() => {
       worker.removeEventListener("statechange", handleStateChange);
@@ -11380,10 +11372,24 @@ function waitForServiceWorkerInstall(worker) {
       if (!["installed", "activated", "redundant"].includes(worker.state)) return;
       clearTimeout(timeoutId);
       worker.removeEventListener("statechange", handleStateChange);
-      resolve();
+      if (worker.state === "redundant") {
+        reject(new Error("Questify couldn't install the update. Check your connection and try again."));
+      } else {
+        resolve(worker);
+      }
     };
     worker.addEventListener("statechange", handleStateChange);
   });
+}
+
+async function waitForWaitingServiceWorker(registration, worker) {
+  const deadline = Date.now() + 5000;
+  while (registration.waiting !== worker && worker.state === "installed" && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  if (registration.waiting !== worker) {
+    throw new Error("The update was downloaded but is not ready yet. Please check again in a moment.");
+  }
 }
 
 async function updateApp(button) {
@@ -11401,7 +11407,12 @@ async function updateApp(button) {
     if (!registration.waiting) {
       await registration.update();
       const installing = registration.installing;
-      if (installing) await waitForServiceWorkerInstall(installing);
+      if (installing) {
+        await waitForServiceWorkerInstall(installing);
+        if (installing.state === "installed" && navigator.serviceWorker.controller) {
+          await waitForWaitingServiceWorker(registration, installing);
+        }
+      }
     }
 
     if (registration.waiting) {
