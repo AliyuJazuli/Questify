@@ -46,6 +46,7 @@
   let inviteExpiresAt = null;
   let pairingLinkError = false;
   let pairingQrUrl = "";
+  let howDisclosureOpen = null;
   let inviteExpiryInterval = null;
   let scannerOpen = false;
   let scannerStarting = false;
@@ -1723,6 +1724,9 @@
 
   function renderPage() {
     const view = getViewState();
+    const showHowDetails = howDisclosureOpen === null
+      ? !global.matchMedia("(max-width: 767.98px)").matches
+      : howDisclosureOpen;
     const hasPairingCode = Boolean(view.inviteExpiresAt && !view.hasInvite);
     const statusLabels = {
       connected: "Connected",
@@ -1885,14 +1889,15 @@
           </section>
         </div>
 
-        <section class="device-sync__how" aria-labelledby="device-sync-how-title">
-          <div class="device-sync__how-heading">
+        <details class="device-sync__how" ${showHowDetails ? "open" : ""}>
+          <summary class="device-sync__how-heading">
             <span class="device-sync__how-icon" aria-hidden="true">↔</span>
             <div>
-              <h3 id="device-sync-how-title">What to expect</h3>
+              <strong id="device-sync-how-title">What to expect</strong>
               <p>Your data stays on your devices; pairing controls which devices can exchange it.</p>
             </div>
-          </div>
+          </summary>
+          <div class="device-sync__how-content">
           <div class="device-sync__how-grid">
             <div>
               <span>01</span>
@@ -1911,12 +1916,20 @@
             </div>
           </div>
           <p class="device-sync__footnote">PeerJS signaling helps browsers find each other; the sync experience depends on both devices being online and their network allowing a peer connection.</p>
-        </section>
+          </div>
+        </details>
       </section>
     `;
   }
 
   function attachHandlers() {
+    const howDisclosure = document.querySelector(".device-sync__how");
+    if (howDisclosure) {
+      howDisclosure.addEventListener("toggle", () => {
+        howDisclosureOpen = howDisclosure.open;
+      });
+    }
+
     const qrContainer = document.getElementById("sync-qr-code");
     if (pairingQrUrl && global.QRCode && qrContainer && !qrContainer.childElementCount) {
       renderQrCode();

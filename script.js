@@ -130,6 +130,7 @@ function getDefaultState() {
     fontFamily: "theme",
     textSize: "standard",
     weekStart: "sunday",
+    habitAnalyticsExpanded: null,
       soundEnabled: true,
       hapticsEnabled: true,
       remindersEnabled: false,
@@ -394,6 +395,9 @@ function loadState() {
           weekStart: ["sunday", "monday"].includes(savedState.preferences?.weekStart)
             ? savedState.preferences.weekStart
             : defaultState.preferences.weekStart,
+          habitAnalyticsExpanded: typeof savedState.preferences?.habitAnalyticsExpanded === "boolean"
+            ? savedState.preferences.habitAnalyticsExpanded
+            : defaultState.preferences.habitAnalyticsExpanded,
           remindersBackgroundEnabled: Boolean(savedState.preferences?.remindersBackgroundEnabled),
           automaticLockInBreaksEnabled: savedState.preferences?.automaticLockInBreaksEnabled !== false,
           allowPastHabitEdits: Boolean(savedState.preferences?.allowPastHabitEdits),
@@ -457,6 +461,8 @@ let isConfirmingLogout = false;
 let tourStep = 0; // current onboarding tour step
 let tourTargetView = "dashboard";
 let isTourActive = false;
+let badgeFilter = null;
+const mobileDisclosureState = Object.create(null);
 let lockInIntervalId = null; // ticks the active Lock In session's live timer
 let dayDetailDate = null; // "YYYY-MM-DD" of the weekly-view day whose detail modal is open, or null
 let calendarSelectedDate = getTodayDateString();
@@ -474,6 +480,58 @@ let pictureInPictureRequestedSize = null;
 let floatingPictureInPictureWindow = null;
 let pictureInPictureItems = [];
 const PICTURE_IN_PICTURE_MIN_SIZE = { width: 300, height: 320 };
+
+function isMobileViewport() {
+  return window.matchMedia("(max-width: 767.98px)").matches;
+}
+
+function getMobileDisclosureAttributes(key, mobileDefaultOpen = false) {
+  const hasMemoryChoice = Object.prototype.hasOwnProperty.call(mobileDisclosureState, key);
+  const hasPersistedHabitAnalyticsChoice = key === "habits-analytics" &&
+    typeof state.preferences.habitAnalyticsExpanded === "boolean";
+  const isOpen = hasMemoryChoice
+    ? mobileDisclosureState[key]
+    : hasPersistedHabitAnalyticsChoice
+      ? state.preferences.habitAnalyticsExpanded
+      : !isMobileViewport() || mobileDefaultOpen;
+  return `data-mobile-disclosure="${key}"${isOpen ? " open" : ""}`;
+}
+
+document.addEventListener("toggle", (event) => {
+  const details = event.target;
+  if (!(details instanceof HTMLDetailsElement) || !details.dataset.mobileDisclosure) return;
+  const key = details.dataset.mobileDisclosure;
+  const wasUserToggled = details.dataset.userToggled === "true";
+  delete details.dataset.userToggled;
+  mobileDisclosureState[key] = details.open;
+  if (key === "habits-analytics" && wasUserToggled) {
+    state.preferences.habitAnalyticsExpanded = details.open;
+    saveState();
+  }
+}, true);
+
+document.addEventListener("click", (event) => {
+  const summary = event.target instanceof Element
+    ? event.target.closest(".habit-analytics-disclosure > summary")
+    : null;
+  const details = summary?.parentElement;
+  if (details instanceof HTMLDetailsElement) {
+    details.dataset.userToggled = "true";
+  }
+}, true);
+
+document.addEventListener("click", (event) => {
+  const target = event.target instanceof Element
+    ? event.target.closest("[data-badge-filter]")
+    : null;
+  if (!target) return;
+  if (!["unlocked", "next", "all"].includes(target.dataset.badgeFilter)) {
+    console.error("Cannot filter badges with an unsupported view.", target.dataset.badgeFilter);
+    return;
+  }
+  badgeFilter = target.dataset.badgeFilter;
+  renderView();
+});
 
 function getLockInSyncSignature() {
   const active = getActiveLockIn();
@@ -4490,9 +4548,11 @@ function renderDashboardHabitsCard() {
             ? `<p class="text-muted">${pendingHabits.length} habit${pendingHabits.length === 1 ? "" : "s"} left for today.</p>`
             : ""}
         </div>
-        <div class="dashboard-habits-card__actions">
-          <button type="button" class="btn-secondary btn-sm" data-navigate="habits">${habits.length ? "Manage" : "Add a habit"}</button>
-        </div>
+        ${habits.length ? `
+          <div class="dashboard-habits-card__actions">
+            <button type="button" class="btn-secondary btn-sm" data-navigate="habits">Manage</button>
+          </div>
+        ` : ""}
       </div>
       ${habits.length ? `
         <div class="dashboard-habits-card__stats" aria-label="Habit progress">
@@ -4528,12 +4588,15 @@ function renderDashboardHabitsCard() {
         ` : `<p class="dashboard-habits-card__complete" role="status">All done for today. Nice work keeping your routine.</p>`}
       ` : `
         <div class="dashboard-habits-card__empty">
-          <span aria-hidden="true">✓</span>
           <div>
             <p><strong>Start with one small, repeatable habit.</strong></p>
-            <p class="text-muted">Try stretching for five minutes, reading a page, or planning one task. These are examples only; nothing is added to your progress until you choose it.</p>
-            <button type="button" class="btn-secondary btn-sm" id="dashboard-starter-routines">Explore starter routines</button>
+            <p class="text-muted">Try stretching for five minutes, reading a page, or planning one task. Nothing is added until you choose it.</p>
+            <div class="dashboard-habits-card__empty-actions">
+              <button type="button" class="btn btn-sm" data-navigate="habits">Add your first habit</button>
+              <button type="button" class="btn-secondary btn-sm" id="dashboard-starter-routines">Browse habit templates</button>
+            </div>
           </div>
+          ${renderFirstTimeWelcomeCard()}
         </div>
       `}
     </section>
@@ -4553,22 +4616,22 @@ function renderFirstTimeWelcomeCard() {
   if (!shouldShowFirstRunGuidance()) return "";
 
   return `
-    <section class="card welcome-card first-time-welcome" aria-labelledby="first-step-title">
+    <div class="dashboard-first-step" aria-labelledby="first-step-title">
       <div class="welcome-card__copy">
         <span class="welcome-card__eyebrow">YOUR FIRST SMALL WIN</span>
         <button type="button" class="welcome-card__dismiss" data-dismiss-first-step aria-label="Dismiss first-step suggestion">×</button>
-        <h3 id="first-step-title">Start with five minutes.</h3>
-        <p class="text-muted">A tiny, doable step is enough to get your momentum going.</p>
+        <h4 id="first-step-title">Want to start with a challenge?</h4>
+        <p class="text-muted">Try one small five-minute step. You can also begin with a daily habit above.</p>
         <div class="welcome-card__suggestion">
           <span class="welcome-card__suggestion-icon" aria-hidden="true">${renderAppIcon("book")}</span>
           <span><strong>Read for 5 minutes</strong><small>Easy · Learning · +${getDifficultyConfig("easy").xpValue} XP</small></span>
         </div>
       </div>
       <div class="welcome-card__actions">
-        <button class="btn" id="first-challenge-btn">Add this first step</button>
-        <button class="btn-secondary" id="custom-first-challenge-btn">Make my own</button>
+        <button class="btn btn-sm" id="first-challenge-btn">Add this challenge</button>
+        <button class="btn-secondary btn-sm" id="custom-first-challenge-btn">Make my own</button>
       </div>
-    </section>
+    </div>
   `;
 }
 
@@ -5706,6 +5769,15 @@ function renderHabitTracker() {
       ? `${streak.current} day streak`
       : streak.current === 1 ? "Streak started" : "Start today";
     const bestStreakLabel = streak.longest > 1 ? ` · ${streak.longest} best` : "";
+    const editButton = `<button type="button" class="btn-secondary btn-sm" data-habit-edit="${escapeHTML(habit.id)}">${isEditing ? "Close" : "Edit"}</button>`;
+    const archiveButton = isArchived
+      ? `<button type="button" class="btn-secondary btn-sm" data-habit-archive="${escapeHTML(habit.id)}" aria-label="Restore ${escapeHTML(formatHabitTitleForDisplay(habit.title))}">Restore</button>`
+      : `<button type="button" class="btn-secondary btn-sm" data-habit-archive="${escapeHTML(habit.id)}" aria-label="Archive ${escapeHTML(formatHabitTitleForDisplay(habit.title))}">Archive</button>`;
+    const deleteButton = `<button type="button" class="btn-danger btn-sm" data-habit-delete="${escapeHTML(habit.id)}">Delete</button>`;
+    const orderButtons = !isArchived ? `
+      <button type="button" class="btn-secondary btn-sm" data-habit-move="up" data-habit-id="${escapeAttribute(habit.id)}" aria-label="Move ${escapeAttribute(formatHabitTitleForDisplay(habit.title))} up" ${orderIndex === 0 ? "disabled" : ""}>Move up</button>
+      <button type="button" class="btn-secondary btn-sm" data-habit-move="down" data-habit-id="${escapeAttribute(habit.id)}" aria-label="Move ${escapeAttribute(formatHabitTitleForDisplay(habit.title))} down" ${orderIndex === itemCount - 1 ? "disabled" : ""}>Move down</button>
+    ` : "";
     return `
       <tr class="habit-manager-table__row ${isArchived ? "is-archived" : ""}" data-habit-card="${escapeHTML(habit.id)}">
         <td class="habit-manager-table__check" data-label="Today">
@@ -5738,11 +5810,13 @@ function renderHabitTracker() {
           <small>${stats.completed}/${stats.expected} check-ins · ${formatPercentage(stats.percent)}%${bestStreakLabel}</small>
         </td>
         <td class="habit-manager-table__actions" data-label="Actions">
-          <button type="button" class="btn-secondary btn-sm" data-habit-edit="${escapeHTML(habit.id)}">${isEditing ? "Close" : "Edit"}</button>
-          ${isArchived
-            ? `<button type="button" class="btn-secondary btn-sm" data-habit-archive="${escapeHTML(habit.id)}" aria-label="Restore ${escapeHTML(formatHabitTitleForDisplay(habit.title))}">Restore</button>`
-            : `<button type="button" class="btn-secondary btn-sm" data-habit-archive="${escapeHTML(habit.id)}" aria-label="Archive ${escapeHTML(formatHabitTitleForDisplay(habit.title))}">Archive</button>`}
-          <button type="button" class="btn-danger btn-sm" data-habit-delete="${escapeHTML(habit.id)}">Delete</button>
+          <div class="habit-manager-actions-desktop">${editButton}${archiveButton}${deleteButton}</div>
+          <details class="habit-manager-actions-mobile">
+            <summary aria-label="Manage ${escapeAttribute(formatHabitTitleForDisplay(habit.title))}">Manage</summary>
+            <div class="habit-manager-actions-mobile__menu">
+              ${orderButtons}${editButton}${archiveButton}${deleteButton}
+            </div>
+          </details>
         </td>
       </tr>
       ${isEditing ? `
@@ -5821,7 +5895,12 @@ function renderHabitTracker() {
       </div>` : ""}
     </section>
 
-    <section class="card habit-analytics-card" aria-labelledby="habit-analytics-title">
+    <details class="card habit-analytics-disclosure" ${getMobileDisclosureAttributes("habits-analytics")}>
+      <summary class="mobile-disclosure-summary">
+        <span><strong>Progress insights</strong><small>Charts, streaks, and consistency</small></span>
+        <span class="mobile-disclosure-summary__value">${analytics.hasData ? `${formatPercentage(analytics.percent)}% · ${analyticsActivityLabel}` : "View performance"}</span>
+      </summary>
+    <section class="habit-analytics-card" aria-labelledby="habit-analytics-title">
       <div class="habit-analytics-heading">
         <div>
           <p class="dashboard-section__eyebrow">YOUR CONSISTENCY, MEASURED</p>
@@ -5932,6 +6011,7 @@ function renderHabitTracker() {
         </div>
       </div>
     </section>
+    </details>
 
     <section class="card habit-manager-card" aria-labelledby="habit-manager-title">
       <div class="habit-card-heading">
@@ -5970,6 +6050,11 @@ function renderHabitTracker() {
       ` : ""}
     </section>
 
+    <details class="habit-week-disclosure" ${getMobileDisclosureAttributes("habits-week")}>
+      <summary class="mobile-disclosure-summary">
+        <span><strong>Weekly checklist</strong><small>Review every day in one view</small></span>
+        <span class="mobile-disclosure-summary__value">${checkedThisWeek}/${possibleCheckIns} check-ins · ${formatPercentage(progress)}%</span>
+      </summary>
     <section class="card habit-week-card" aria-labelledby="habit-week-title">
       <div class="calendar-header">
         <button class="calendar-nav-btn" id="habits-week-prev-btn" aria-label="Previous week">‹</button>
@@ -6026,6 +6111,7 @@ function renderHabitTracker() {
         </div>
       `}
     </section>
+    </details>
     ${confirmingHabitDeleteId ? `
       <div class="modal-overlay habit-delete-overlay">
         <section class="modal-card card" role="alertdialog" aria-modal="true" aria-labelledby="habit-delete-title">
@@ -7262,7 +7348,7 @@ const TOUR_STEPS = [
   {
     view: "dashboard",
     section: "Dashboard",
-    selector: ".dashboard-habits-card",
+    selector: ".dashboard-habits-card__header",
     title: "Check in on your habits",
     body: "See your daily progress and complete the next three habits here. Check-ins stay in sync with Habits and Calendar.",
   },
@@ -7283,14 +7369,14 @@ const TOUR_STEPS = [
   {
     view: "habits",
     section: "Habits",
-    selector: ".habit-manager-card",
+    selector: "#add-habit-input",
     title: "Build a routine that fits",
     body: "Create, edit, archive, or check in to daily habits. Your check-ins sync with the dashboard and calendar; deleting a checked habit asks before its history is removed.",
   },
   {
     view: "habits",
     section: "Habits",
-    selector: ".habit-analytics-card",
+    selector: ".habit-analytics-tabs",
     title: "Understand your consistency",
     body: "Switch between daily, weekly, and monthly summaries to review check-ins, streaks, and missed days.",
   },
@@ -7325,14 +7411,14 @@ const TOUR_STEPS = [
   {
     view: "profile",
     section: "Profile",
-    selector: ".profile-progress-section",
+    selector: ".profile-weekly-activity__heading",
     title: "Your stats in one place",
     body: "Profile brings your personal details, XP, habit check-ins, challenge progress, badges, and activity history together.",
   },
   {
     view: "settings",
     section: "Settings",
-    selector: "[aria-labelledby='data-backup-title']",
+    selector: ".settings-data-actions button:first-child",
     title: "Keep your data backed up",
     body: "Export a JSON backup or import one to restore your progress on this device. Import replaces the current local data, so export a copy first if you may need it.",
   },
@@ -7392,6 +7478,19 @@ function positionTourOverlay() {
   document.querySelectorAll(".tour-highlight").forEach((element) => {
     if (element !== target) element.classList.remove("tour-highlight");
   });
+  const isMobile = window.matchMedia("(max-width: 767.98px)").matches;
+  if (isMobile) {
+    bubble.style.left = "";
+    bubble.style.right = "";
+    bubble.style.top = "auto";
+    bubble.style.bottom = "";
+    bubble.style.maxHeight = "";
+    if (target) {
+      target.classList.add("tour-highlight");
+      document.getElementById("app-header")?.classList.add("is-tour-target");
+    }
+    return;
+  }
   if (!target) {
     bubble.style.left = `${Math.max(16, (window.innerWidth - bubble.offsetWidth) / 2)}px`;
     bubble.style.top = `${Math.max(16, (window.innerHeight - bubble.offsetHeight) / 2)}px`;
@@ -7434,16 +7533,32 @@ function attachTourHandlers() {
   const step = TOUR_STEPS[tourStep];
   if (!step) return;
   const target = document.querySelector(step.selector);
+  const isMobile = window.matchMedia("(max-width: 767.98px)").matches;
   window.addEventListener("scroll", positionTourOverlay, { passive: true });
   window.addEventListener("resize", positionTourOverlay);
-  if (target && !target.getClientRects().length && window.matchMedia("(max-width: 767.98px)").matches) {
+  if (target && !target.getClientRects().length && isMobile) {
     document.querySelector(".app-nav")?.classList.add("is-more-open");
     document.getElementById("nav-more-toggle")?.setAttribute("aria-expanded", "true");
   }
-  target?.scrollIntoView({
-    block: "nearest",
-    behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
-  });
+  if (isMobile && target) {
+    positionTourOverlay();
+    const bubble = document.getElementById("onboarding-tour-bubble");
+    const targetRect = target.getBoundingClientRect();
+    const headerBottom = document.getElementById("app-header")?.getBoundingClientRect().bottom || 0;
+    const visibleTop = Math.max(16, headerBottom + 12);
+    const visibleBottom = (bubble?.getBoundingClientRect().top || window.innerHeight) - 12;
+    const visibleHeight = Math.max(0, visibleBottom - visibleTop);
+    const targetTop = targetRect.height > visibleHeight
+      ? visibleTop
+      : Math.min(Math.max(targetRect.top, visibleTop), visibleBottom - targetRect.height);
+    const scrollDelta = targetRect.top - targetTop;
+    if (Math.abs(scrollDelta) > 1) window.scrollBy({ top: scrollDelta, behavior: "auto" });
+  } else {
+    target?.scrollIntoView({
+      block: "nearest",
+      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
+    });
+  }
   positionTourOverlay();
   document.getElementById("tour-next-btn")?.addEventListener("click", () => {
     if (tourStep === TOUR_STEPS.length - 1) {
@@ -7795,7 +7910,6 @@ function renderStickyNotesPage() {
             <span class="sticky-notes-empty__icon" aria-hidden="true">▤</span>
             <h2>Your note space is clear</h2>
             <p class="text-muted">Create a note for ideas you want to keep after your focus session ends.</p>
-            <button type="button" class="btn" data-create-first-note>Create your first note</button>
           </div>`
       }
     </section>
@@ -8667,8 +8781,6 @@ const views = {
       </div>
     </section>
 
-    ${renderFirstTimeWelcomeCard()}
-
     ${renderDashboardHabitsCard()}
 
     ${renderResumeLockInBanner()}
@@ -8774,102 +8886,105 @@ const views = {
       </form>
     </dialog>
 
-    <section class="dashboard-section" aria-labelledby="dashboard-progress-title">
-      <div class="dashboard-section__heading">
-        <div>
-          <h3 id="dashboard-progress-title">Progress &amp; consistency</h3>
-        </div>
-      </div>
-      <div class="dashboard-progress-grid">
-        <div class="card dashboard-xp-card">
-          <div class="dashboard-xp-card__stats">
-            <div class="stat-card">
-              <div class="stat-value">${state.user.xp}</div>
-              <div class="stat-label text-muted">Total XP</div>
-            </div>
-            <div class="stat-card">
-              <div class="stat-value">${getCompletedChallenges().length}</div>
-              <div class="stat-label text-muted">Challenges completed</div>
-            </div>
-          </div>
-          ${renderXpBar()}
-        </div>
-        <div class="card dashboard-activity-card">
-          <div class="dashboard-card-heading">
-            <div>
-              <h4>This week</h4>
-              <p class="text-muted">
-                ${weekStartLabel} – ${weekEndLabel} · Starts ${weekStartPreferenceLabel}
-              </p>
-            </div>
-          </div>
-          ${renderActivityStrip()}
-          ${(() => {
-            const summary = getConfiguredWeekHabitSummary();
-            if (!summary.hasHabits) return "";
-            const change = getRelativeCompletionChange(summary.current, summary.previous);
-            const deltaClass = change === null || change > 0
-              ? "is-up"
-              : change < 0 ? "is-down" : "";
-            const comparison = change === null
-              ? `Up from 0% last week · ${formatPercentage(summary.current.percent)}% this week`
-              : change === 0
-              ? "Holding steady vs the previous week"
-              : `${change > 0 ? "↑" : "↓"} ${formatPercentage(Math.abs(change))}% ${change > 0 ? "higher" : "lower"} vs the previous week`;
-            return `
-              <div class="habit-rhythm-summary">
-                <div class="habit-rhythm-summary__heading">
-                  <strong>${formatPercentage(summary.current.percent)}%</strong>
-                  <span>${summary.current.completed}/${summary.current.expected} check-ins · ${summary.current.activeDays}/7 active days</span>
+    <details class="dashboard-progress-disclosure" ${getMobileDisclosureAttributes("dashboard-progress")}>
+      <summary class="dashboard-progress-disclosure__summary">
+        <span>
+          <strong>Progress &amp; consistency</strong>
+          <small>XP, weekly activity, categories, and badges</small>
+        </span>
+      </summary>
+      <div class="dashboard-progress-disclosure__content">
+        <section class="dashboard-section" aria-label="Progress and weekly activity">
+          <div class="dashboard-progress-grid">
+            <div class="card dashboard-xp-card">
+              <div class="dashboard-xp-card__stats">
+                <div class="stat-card">
+                  <div class="stat-value">${state.user.xp}</div>
+                  <div class="stat-label text-muted">Total XP</div>
                 </div>
-                <div class="habit-progress-track" role="progressbar" aria-label="Habit completion this week: ${summary.current.completed} of ${summary.current.expected} possible check-ins" aria-valuenow="${summary.current.percent}" aria-valuemin="0" aria-valuemax="100"><span style="width:${summary.current.percent}%"></span></div>
-                <p class="week-comparison-delta ${deltaClass}">${comparison}</p>
+                <div class="stat-card">
+                  <div class="stat-value">${getCompletedChallenges().length}</div>
+                  <div class="stat-label text-muted">Challenges completed</div>
+                </div>
               </div>
-            `;
-          })()}
-        </div>
-      </div>
-    </section>
-
-    <section class="dashboard-section dashboard-insights-grid" aria-label="Weekly insights and badges">
-      <div class="card dashboard-category-card">
-        <div class="dashboard-card-heading">
-          <div>
-            <h4>Weekly activity by category</h4>
-          </div>
-          <span class="dashboard-card-heading__icon" aria-hidden="true">◒</span>
-        </div>
-        ${renderCategoryBalanceCards()}
-      </div>
-      <div class="dashboard-badges-card">
-        <div class="dashboard-card-heading">
-          <div>
-            <h4>Recent badges</h4>
-          </div>
-          <span class="dashboard-card-heading__icon" aria-hidden="true">${renderAppIcon("award")}</span>
-        </div>
-        <div class="badge-preview-strip">
-      ${
-        state.unlockedBadgeIds.length === 0
-          ? `<p class="text-muted">No badges yet. Log a habit or complete a challenge to earn your first one.</p>`
-          : state.unlockedBadgeIds
-              .slice(-3)
-              .reverse()
-              .map((badgeId) => {
-                const badge = BADGES.find((b) => b.id === badgeId);
-                if (!badge) return "";
+              ${renderXpBar()}
+            </div>
+            <div class="card dashboard-activity-card">
+              <div class="dashboard-card-heading">
+                <div>
+                  <h4>This week</h4>
+                  <p class="text-muted">
+                    ${weekStartLabel} – ${weekEndLabel} · Starts ${weekStartPreferenceLabel}
+                  </p>
+                </div>
+              </div>
+              ${renderActivityStrip()}
+              ${(() => {
+                const summary = getConfiguredWeekHabitSummary();
+                if (!summary.hasHabits) return "";
+                const change = getRelativeCompletionChange(summary.current, summary.previous);
+                const deltaClass = change === null || change > 0
+                  ? "is-up"
+                  : change < 0 ? "is-down" : "";
+                const comparison = change === null
+                  ? `Up from 0% last week · ${formatPercentage(summary.current.percent)}% this week`
+                  : change === 0
+                  ? "Holding steady vs the previous week"
+                  : `${change > 0 ? "↑" : "↓"} ${formatPercentage(Math.abs(change))}% ${change > 0 ? "higher" : "lower"} vs the previous week`;
                 return `
-                  <div class="card badge-card is-unlocked">
-                    <div class="badge-card__icon">${renderBadgeIcon(badge)}</div>
-                    <div class="badge-card__name">${badge.name}</div>
+                  <div class="habit-rhythm-summary">
+                    <div class="habit-rhythm-summary__heading">
+                      <strong>${formatPercentage(summary.current.percent)}%</strong>
+                      <span>${summary.current.completed}/${summary.current.expected} check-ins · ${summary.current.activeDays}/7 active days</span>
+                    </div>
+                    <div class="habit-progress-track" role="progressbar" aria-label="Habit completion this week: ${summary.current.completed} of ${summary.current.expected} possible check-ins" aria-valuenow="${summary.current.percent}" aria-valuemin="0" aria-valuemax="100"><span style="width:${summary.current.percent}%"></span></div>
+                    <p class="week-comparison-delta ${deltaClass}">${comparison}</p>
                   </div>
                 `;
-              })
-              .join("")
-      }
-        </div>
+              })()}
+            </div>
+
+          <div class="dashboard-insights-grid" aria-label="Weekly insights and badges">
+            <div class="card dashboard-category-card">
+              <div class="dashboard-card-heading">
+                <div>
+                  <h4>Weekly activity by category</h4>
+                </div>
+                <span class="dashboard-card-heading__icon" aria-hidden="true">◒</span>
+              </div>
+              ${renderCategoryBalanceCards()}
+            </div>
+            <div class="dashboard-badges-card">
+              <div class="dashboard-card-heading">
+                <div>
+                  <h4>Recent badges</h4>
+                </div>
+                <span class="dashboard-card-heading__icon" aria-hidden="true">${renderAppIcon("award")}</span>
+              </div>
+              <div class="badge-preview-strip">
+                ${
+                  state.unlockedBadgeIds.length === 0
+                    ? `<p class="text-muted">No badges yet. Log a habit or complete a challenge to earn your first one.</p>`
+                    : state.unlockedBadgeIds
+                        .slice(-3)
+                        .reverse()
+                        .map((badgeId) => {
+                          const badge = BADGES.find((b) => b.id === badgeId);
+                          if (!badge) return "";
+                          return `
+                            <div class="card badge-card is-unlocked">
+                              <div class="badge-card__icon">${renderBadgeIcon(badge)}</div>
+                              <div class="badge-card__name">${badge.name}</div>
+                            </div>
+                          `;
+                        })
+                        .join("")
+                }
+              </div>
+            </div>
+          </div>
       </div>
-    </section>
+    </details>
   `;
   },
   challenges: () => {
@@ -8992,7 +9107,9 @@ const views = {
     </div>
   `;
   },
-  calendar: () => `
+  calendar: () => {
+    const monthDisclosure = getMobileDisclosureAttributes("calendar-month-insights");
+    return `
     <section class="view-heading calendar-view-heading">
       <div>
         <p class="dashboard-section__eyebrow">YOUR HABIT HISTORY</p>
@@ -9008,18 +9125,42 @@ const views = {
     ${calendarViewMode === "year"
       ? renderCalendarYear()
       : calendarViewMode === "month"
-      ? `${renderCalendarMonthInsights()}<section class="card calendar-month-view" aria-label="Monthly habit calendar">${renderCalendarGrid()}</section>`
+      ? `<div class="calendar-month-layout">
+          <section class="card calendar-month-view" aria-label="Monthly habit calendar">${renderCalendarGrid()}</section>
+          <details class="calendar-month-insights-disclosure" ${monthDisclosure}>
+            <summary class="mobile-disclosure-summary">
+              <span><strong>Month at a glance</strong><small>Totals, active days, and your best day</small></span>
+              <span class="mobile-disclosure-summary__value">Monthly insights</span>
+            </summary>
+            ${renderCalendarMonthInsights()}
+          </details>
+        </div>`
       : calendarViewMode === "week"
       ? renderWeeklyView()
       : ""}
     ${calendarViewMode === "day" ? renderCalendarDayDetails(calendarSelectedDate) : ""}
-  `,
+  `;
+  },
   habits: () => renderHabitTracker(),
   badges: () => {
     const easyBadges = sortBadgesByDifficulty(BADGES.filter((b) => b.tier === "easy"));
     const mediumBadges = sortBadgesByDifficulty(BADGES.filter((b) => b.tier === "medium"));
     const hardBadges = sortBadgesByDifficulty(BADGES.filter((b) => b.tier === "hard"));
     const unlockedCount = state.unlockedBadgeIds.length;
+    const filter = badgeFilter || (isMobileViewport() ? "next" : "all");
+    const allBadges = [...easyBadges, ...mediumBadges, ...hardBadges];
+    const unlockedBadges = allBadges.filter((badge) => state.unlockedBadgeIds.includes(badge.id));
+    const lockedBadges = allBadges.filter((badge) => !state.unlockedBadgeIds.includes(badge.id));
+    const visibleBadges = filter === "unlocked"
+      ? unlockedBadges
+      : filter === "next"
+      ? lockedBadges.slice(0, 6)
+      : allBadges;
+    const tiers = [
+      ["easy", "Easy", easyBadges],
+      ["medium", "Medium", mediumBadges],
+      ["hard", "Hard", hardBadges],
+    ];
 
     const renderBadgeGrid = (badgeList) => `
       <div class="badge-grid">
@@ -9039,23 +9180,45 @@ const views = {
     `;
 
     return `
-      <h2>Badges</h2>
-      <p class="badge-progress-summary">${unlockedCount} / ${BADGES.length} unlocked</p>
-
-      <h3 class="dashboard-section-title" style="margin-top: var(--space-lg);">
-        Easy · ${easyBadges.filter((b) => state.unlockedBadgeIds.includes(b.id)).length}/${easyBadges.length}
-      </h3>
-      ${renderBadgeGrid(easyBadges)}
-
-      <h3 class="dashboard-section-title" style="margin-top: var(--space-lg);">
-        Medium · ${mediumBadges.filter((b) => state.unlockedBadgeIds.includes(b.id)).length}/${mediumBadges.length}
-      </h3>
-      ${renderBadgeGrid(mediumBadges)}
-
-      <h3 class="dashboard-section-title" style="margin-top: var(--space-lg);">
-        Hard · ${hardBadges.filter((b) => state.unlockedBadgeIds.includes(b.id)).length}/${hardBadges.length}
-      </h3>
-      ${renderBadgeGrid(hardBadges)}
+      <section class="badges-view" aria-labelledby="badges-view-title">
+        <header class="badges-view__header">
+          <div>
+            <p class="dashboard-section__eyebrow">MILESTONES &amp; MOMENTUM</p>
+            <h2 id="badges-view-title">Badges</h2>
+          </div>
+          <p class="badge-progress-summary">${unlockedCount} / ${BADGES.length} unlocked</p>
+        </header>
+        <div class="badge-filters" role="group" aria-label="Filter badges">
+          ${[
+            ["unlocked", "Unlocked"],
+            ["next", "Next"],
+            ["all", "All"],
+          ].map(([value, label]) => `
+            <button type="button" class="badge-filter ${filter === value ? "is-active" : ""}" data-badge-filter="${value}" aria-pressed="${filter === value}">${label}</button>
+          `).join("")}
+        </div>
+        <p class="badge-filter-hint">${filter === "next"
+          ? `Showing the next ${visibleBadges.length} locked milestones, from easiest upward.`
+          : filter === "unlocked"
+          ? "Your earned milestones."
+          : `All ${BADGES.length} milestones, grouped by effort.`}</p>
+        ${visibleBadges.length ? tiers.map(([tier, label, badgeList]) => {
+          const filteredBadges = badgeList.filter((badge) =>
+            visibleBadges.some((visibleBadge) => visibleBadge.id === badge.id)
+          );
+          if (!filteredBadges.length) return "";
+          const earnedInTier = badgeList.filter((badge) => state.unlockedBadgeIds.includes(badge.id)).length;
+          return `
+            <details class="badge-tier-disclosure" ${getMobileDisclosureAttributes(`badges-${tier}`, tier === "easy")}>
+              <summary class="mobile-disclosure-summary">
+                <span><strong>${label}</strong><small>${earnedInTier} of ${badgeList.length} earned</small></span>
+                <span class="mobile-disclosure-summary__value">${filteredBadges.length} shown</span>
+              </summary>
+              ${renderBadgeGrid(filteredBadges)}
+            </details>
+          `;
+        }).join("") : `<p class="empty-state text-muted">${filter === "unlocked" ? "No badges unlocked yet. Check in a habit or complete a challenge to earn your first." : "All badges unlocked. You’ve completed every milestone."}</p>`}
+      </section>
     `;
   },
   profile: () => {
@@ -9128,6 +9291,11 @@ const views = {
         ${renderXpBar()}
       </div>
 
+      <details class="profile-weekly-disclosure" ${getMobileDisclosureAttributes("profile-weekly")}>
+        <summary class="mobile-disclosure-summary">
+          <span><strong>Your week</strong><small>${weekStartLabel} – ${weekEndLabel}</small></span>
+          <span class="mobile-disclosure-summary__value">${weeklyActivity.totalWins} ${weeklyActivity.totalWins === 1 ? "win" : "wins"}</span>
+        </summary>
       <section class="profile-progress-section" aria-labelledby="profile-progress-title">
         <div class="profile-weekly-activity card">
           <div class="profile-weekly-activity__heading">
@@ -9150,14 +9318,45 @@ const views = {
           ${renderProfileWeeklyActivity(weeklyActivity)}
         </div>
       </section>
+      </details>
     `;
   },
   settings: () => `
     <h2>Settings</h2>
     <p class="settings-intro">Make Questify feel right for you. Your choices are saved on this device.</p>
+    <aside class="settings-desktop-note">
+      <strong>Best on a larger screen</strong>
+      <span>Desktop or laptop is best for full planning and review. Mobile is supported for quick check-ins.</span>
+    </aside>
 
     ${renderInstallSection()}
 
+    <section class="settings-section card navigation-preferences" aria-labelledby="navigation-preferences-title">
+      <div class="settings-card-heading">
+        <h3 id="navigation-preferences-title">Navigation preferences</h3>
+        <p class="text-muted">Choose how Questify navigation is arranged on this device. Auto adapts to your screen until you choose a layout.</p>
+      </div>
+      <div class="navigation-choice-grid" role="group" aria-label="Navigation layout">
+        ${[
+          ["auto", "Auto", "Adapts to screen size", "↔"],
+          ["sidebar", "Sidebar", "Navigation beside your work", "☷"],
+          ["bottom", "Bottom Bar", "Navigation along the bottom", "▱"],
+        ].map(([mode, label, description, glyph]) => `
+          <button type="button" class="navigation-choice ${state.preferences.navigationMode === mode ? "is-selected" : ""}" data-navigation-mode="${mode}" aria-pressed="${state.preferences.navigationMode === mode}">
+            <span class="navigation-choice__preview navigation-choice__preview--${mode}" aria-hidden="true"><span>${glyph}</span><i></i><i></i><i></i></span>
+            <strong>${label}</strong>
+            <small>${description}</small>
+            ${mode === "auto" ? `<small class="navigation-choice__hint">Recommended</small>` : ""}
+          </button>
+        `).join("")}
+      </div>
+    </section>
+
+    <details class="settings-mobile-disclosure" ${getMobileDisclosureAttributes("settings-device-data")}>
+      <summary class="mobile-disclosure-summary">
+        <span><strong>Devices &amp; data</strong><small>Updates, backups, and device sync</small></span>
+      </summary>
+      <div class="settings-mobile-disclosure__content">
     <div class="settings-section card settings-update-card">
       <div class="settings-row">
         <div>
@@ -9182,28 +9381,14 @@ const views = {
       </div>
       <p id="data-backup-status" class="text-muted" role="status" aria-live="polite"></p>
     </section>
-
-    <section class="settings-section card navigation-preferences" aria-labelledby="navigation-preferences-title">
-      <div class="settings-card-heading">
-        <h3 id="navigation-preferences-title">Navigation preferences</h3>
-        <p class="text-muted">Choose how Questify navigation is arranged on this device. Auto adapts to your screen until you choose a layout.</p>
       </div>
-      <div class="navigation-choice-grid" role="group" aria-label="Navigation layout">
-        ${[
-          ["auto", "Auto", "Adapts to screen size", "↔"],
-          ["sidebar", "Sidebar", "Navigation beside your work", "☷"],
-          ["bottom", "Bottom Bar", "Navigation along the bottom", "▱"],
-        ].map(([mode, label, description, glyph]) => `
-          <button type="button" class="navigation-choice ${state.preferences.navigationMode === mode ? "is-selected" : ""}" data-navigation-mode="${mode}" aria-pressed="${state.preferences.navigationMode === mode}">
-            <span class="navigation-choice__preview navigation-choice__preview--${mode}" aria-hidden="true"><span>${glyph}</span><i></i><i></i><i></i></span>
-            <strong>${label}</strong>
-            <small>${description}</small>
-            ${mode === "auto" ? `<small class="navigation-choice__hint">Recommended</small>` : ""}
-          </button>
-        `).join("")}
-      </div>
-    </section>
+    </details>
 
+    <details class="settings-mobile-disclosure" ${getMobileDisclosureAttributes("settings-personalization")}>
+      <summary class="mobile-disclosure-summary">
+        <span><strong>Appearance &amp; routine</strong><small>Theme, text, calendar, and daily goal</small></span>
+      </summary>
+      <div class="settings-mobile-disclosure__content">
     <section class="settings-section card" aria-labelledby="appearance-preferences-title">
       <div class="settings-card-heading">
         <h3 id="appearance-preferences-title">Appearance</h3>
@@ -9311,7 +9496,14 @@ const views = {
         />
       </div>
     </section>
+      </div>
+    </details>
 
+    <details class="settings-mobile-disclosure" ${getMobileDisclosureAttributes("settings-more")}>
+      <summary class="mobile-disclosure-summary">
+        <span><strong>Notifications &amp; more</strong><small>Reminders, privacy, walkthrough, and account actions</small></span>
+      </summary>
+      <div class="settings-mobile-disclosure__content">
     <section class="settings-section card" aria-labelledby="settings-feedback-title">
       <div class="settings-card-heading">
         <h3 id="settings-feedback-title">Notifications &amp; feedback</h3>
@@ -9467,6 +9659,8 @@ const views = {
         </div>
       ` : ""}
     </div>
+      </div>
+    </details>
   `,
 };
 
@@ -9637,13 +9831,32 @@ function applyDashboardFabPosition(fab) {
 
 window.addEventListener("resize", () => {
   const fab = document.getElementById("dashboard-challenge-fab");
-  if (!fab) return;
+  if (!fab || isMobileViewport()) return;
   requestAnimationFrame(() => {
     if (fab.isConnected) applyDashboardFabPosition(fab);
   });
 });
 
 function attachDashboardFabHandlers(fab, dialog) {
+  const openQuickAdd = () => {
+    if (typeof dialog?.showModal !== "function") {
+      showToast("Your browser does not support the challenge dialog.");
+      return;
+    }
+    dialog.showModal();
+    fab.classList.add("is-opening");
+    window.setTimeout(() => fab.classList.remove("is-opening"), 420);
+    if (!window.matchMedia("(pointer: coarse)").matches) {
+      document.getElementById("quick-add-input")?.focus();
+    }
+  };
+
+  if (isMobileViewport()) {
+    fab.title = "Add challenge";
+    fab.addEventListener("click", openQuickAdd);
+    return;
+  }
+
   applyDashboardFabPosition(fab);
   let pointer = null;
   let suppressClickUntil = 0;
@@ -9714,16 +9927,7 @@ function attachDashboardFabHandlers(fab, dialog) {
       event.preventDefault();
       return;
     }
-    if (typeof dialog?.showModal !== "function") {
-      showToast("Your browser does not support the challenge dialog.");
-      return;
-    }
-    dialog.showModal();
-    fab.classList.add("is-opening");
-    window.setTimeout(() => fab.classList.remove("is-opening"), 420);
-    if (!window.matchMedia("(pointer: coarse)").matches) {
-      document.getElementById("quick-add-input")?.focus();
-    }
+    openQuickAdd();
   });
 }
 

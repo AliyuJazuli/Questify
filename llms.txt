@@ -1,6 +1,6 @@
 # Questify by Hydev
 
-> Questify by Hydev is a free, installable web app for tracking habits, daily challenges, focus sessions, and personal progress.
+> Questify by Hydev is an installable web app for tracking habits, daily challenges, focus sessions, and personal progress.
 
 Questify by Hydev helps people build routines with habit check-ins, streaks, XP, levels, badges, a calendar, and weekly, monthly, and yearly activity summaries. It also includes a focus timer and a library for personal sticky notes.
 

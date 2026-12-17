@@ -66,7 +66,7 @@ Netlify must be authorized to access the GitHub repository. Do not add Netlify a
 
 ## Search indexing and social sharing
 
-The public app URL is `https://questify-hydev.netlify.app/`. The homepage defines its canonical URL, search description, Open Graph and X/Twitter share metadata, and `WebApplication` structured data in `index.html`. The social preview uses the 1200 x 630 `social-preview.png` image. The crawlable `about.html` page describes the app and links to the interactive experience and legal pages; the Privacy Policy and Terms of Service also have their own page metadata.
+The public app URL is `https://questify-hydev.netlify.app/`. The homepage defines its canonical URL, search description, Open Graph and X/Twitter share metadata, and `WebApplication` structured data in `index.html`. The social preview uses the 1200 x 630 `social-preview.png` image. The crawlable `about.html` page is the feature guide for habits, streaks, calendar analytics, challenges, focus tools, themes, offline use, and optional device sync; it links to the interactive app and legal pages. The Privacy Policy and Terms of Service also have their own page metadata.
 
 The root `robots.txt` allows crawlers and points to `sitemap.xml`, which lists the homepage and static information pages. `llms.txt` provides an optional orientation for AI assistants and other agents. These files do not guarantee that a crawler will visit, render, index, or rank the site. App views use client-side navigation and are not separate indexable pages; shared links and the canonical URL should use the root URL without a `#login` or other view fragment.
 
