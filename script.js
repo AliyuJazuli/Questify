@@ -1373,17 +1373,23 @@ function toggleHabitCompletion(id, dateStr = getTodayDateString()) {
   }
 
   habit.completedDates = Array.isArray(habit.completedDates) ? habit.completedDates : [];
+  habit.completedDatesRecordedAt = habit.completedDatesRecordedAt &&
+    typeof habit.completedDatesRecordedAt === "object"
+    ? habit.completedDatesRecordedAt
+    : {};
   habit.xpAwardedDates = Array.isArray(habit.xpAwardedDates) ? habit.xpAwardedDates : [];
   let xpAwarded = 0;
 
   const completionIndex = habit.completedDates.indexOf(dateStr);
   if (completionIndex >= 0) {
     habit.completedDates.splice(completionIndex, 1);
+    delete habit.completedDatesRecordedAt[dateStr];
     saveState();
     return true;
   }
 
   habit.completedDates.push(dateStr);
+  habit.completedDatesRecordedAt[dateStr] = new Date().toISOString();
   if (!habit.xpAwardedDates.includes(dateStr)) {
     habit.xpAwardedDates.push(dateStr);
     const reward = CONFIG.HABIT_XP_REWARDS[habit.difficulty] || CONFIG.HABIT_XP_REWARDS.medium;
@@ -1454,8 +1460,19 @@ function getHabitCompletionsForDate(dateStr, s = state, includeArchived = false)
 
 function getHabitCompletionDates(s = state) {
   return [...new Set(
-    (s.habits || []).flatMap((habit) => Array.isArray(habit.completedDates) ? habit.completedDates : [])
+    (s.habits || []).flatMap((habit) =>
+      (Array.isArray(habit.completedDates) ? habit.completedDates : [])
+        .filter((date) => isHabitCompletionOnRecordedDate(habit, date))
+    )
   )].sort();
+}
+
+function isHabitCompletionOnRecordedDate(habit, dateStr) {
+  const recordedAt = habit.completedDatesRecordedAt?.[dateStr];
+  if (!recordedAt) return true;
+  const recordedDate = new Date(recordedAt);
+  return Number.isFinite(recordedDate.getTime()) &&
+    formatLocalDateString(recordedDate) === dateStr;
 }
 
 function getLongestHabitStreak(s = state) {
@@ -1509,7 +1526,10 @@ function addDaysToDateString(dateStr, offset) {
 }
 
 function getHabitStreakStats(habit, today = getTodayDateString()) {
-  const dates = new Set(Array.isArray(habit.completedDates) ? habit.completedDates : []);
+  const dates = new Set(
+    (Array.isArray(habit.completedDates) ? habit.completedDates : [])
+      .filter((date) => isHabitCompletionOnRecordedDate(habit, date))
+  );
   let longest = 0;
   let streak = 0;
   let previous = null;
@@ -4836,10 +4856,12 @@ function renderCalendarGrid() {
 
   const dayCells = cells
     .map((cell) => {
+      if (!cell.inMonth) {
+        return `<div class="calendar-day is-outside-month" aria-hidden="true">${cell.day}</div>`;
+      }
       const intensity = getIntensityLevel(cell.count);
       const classes = [
         "calendar-day",
-        !cell.inMonth ? "is-outside-month" : "",
         cell.isToday ? "is-today" : "",
         cell.isFuture ? "is-future" : "",
         cell.dateStr === calendarSelectedDate ? "is-selected" : "",
@@ -4854,9 +4876,7 @@ function renderCalendarGrid() {
       const label = `${CALENDAR_MONTH_NAMES[month]} ${cell.day}, ${year}: ${habitLabel}, ${formatPercentage(cell.habitPercent)}% complete`;
       const title = `${habitLabel} · ${formatPercentage(cell.habitPercent)}% complete`;
 
-      return cell.inMonth
-        ? `<button type="button" class="${classes}" data-calendar-date="${cell.dateStr}" aria-pressed="${cell.dateStr === calendarSelectedDate}" aria-label="${escapeHTML(label)}" title="${escapeHTML(title)}"><span class="calendar-day__number">${cell.day}</span><span class="calendar-day__completion">${completionLabel}</span><span class="calendar-day__summary">${cell.habitCount}/${cell.habitTotal} habits</span>${cell.count ? `<i aria-hidden="true"></i>` : ""}</button>`
-        : `<div class="${classes}" aria-hidden="true">${cell.day}</div>`;
+      return `<button type="button" class="${classes}" data-calendar-date="${cell.dateStr}" aria-pressed="${cell.dateStr === calendarSelectedDate}" aria-label="${escapeHTML(label)}" title="${escapeHTML(title)}"><span class="calendar-day__number">${cell.day}</span><span class="calendar-day__completion">${completionLabel}</span><span class="calendar-day__summary">${cell.habitCount}/${cell.habitTotal} habits</span>${cell.count ? `<i aria-hidden="true"></i>` : ""}</button>`;
     })
     .join("");
 
@@ -7378,9 +7398,7 @@ function positionTourOverlay() {
     return;
   }
   target.classList.add("tour-highlight");
-  if (target.closest("#app-header")) {
-    document.getElementById("app-header").classList.add("is-tour-target");
-  }
+  document.getElementById("app-header")?.classList.add("is-tour-target");
   const rect = target.getBoundingClientRect();
   const margin = 16;
   bubble.style.maxHeight = `${Math.max(0, window.innerHeight - margin * 2)}px`;

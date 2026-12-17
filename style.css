@@ -3038,6 +3038,7 @@ body.is-lockin-focus-window .lockin-panel__actions button {
   inset: 0;
   z-index: 1200;
   background: rgba(3, 10, 23, 0.62);
+  pointer-events: none;
   animation: tour-overlay-in 180ms ease-out both;
 }
 
@@ -3109,7 +3110,7 @@ body.is-lockin-focus-window .lockin-panel__actions button {
 }
 
 .app-header.is-tour-target {
-  z-index: 1202;
+  z-index: 1202 !important;
 }
 
 @keyframes tour-overlay-in {
@@ -9335,7 +9336,11 @@ a:focus-visible,
 }
 
 .habit-analytics-summary > p {
+  display: block;
+  width: 100%;
   margin: 0.45rem 0 0;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 
 .habit-analytics-summary .habit-progress-track {
