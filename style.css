@@ -7152,7 +7152,7 @@ a:focus-visible,
     width: 220px;
     min-width: 220px;
     padding: 0 var(--space-md);
-    background: var(--color-surface-solid);
+    background: var(--app-card-background);
     text-align: left !important;
   }
 
@@ -19833,6 +19833,17 @@ details[open] > .mobile-disclosure-summary::after {
 
 .habit-week-disclosure > .habit-week-card {
   margin: 0;
+}
+
+.habit-week-disclosure {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.habit-week-disclosure > .mobile-disclosure-summary,
+.habit-week-disclosure > .habit-week-card {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
 }
 
 .habit-manager-actions-desktop {

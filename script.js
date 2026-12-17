@@ -6050,7 +6050,7 @@ function renderHabitTracker() {
       ` : ""}
     </section>
 
-    <details class="habit-week-disclosure" ${getMobileDisclosureAttributes("habits-week")}>
+    <details class="habit-week-disclosure" ${getMobileDisclosureAttributes("habits-week", true)}>
       <summary class="mobile-disclosure-summary">
         <span><strong>Weekly checklist</strong><small>Review every day in one view</small></span>
         <span class="mobile-disclosure-summary__value">${checkedThisWeek}/${possibleCheckIns} check-ins · ${formatPercentage(progress)}%</span>
