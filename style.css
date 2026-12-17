@@ -6365,6 +6365,10 @@ a:focus-visible,
   gap: var(--space-md);
 }
 
+.dashboard-insights-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr));
+}
+
 .dashboard-overview-grid > .card {
   min-width: 0;
   border-radius: calc(var(--radius-md) + 2px);
@@ -12191,29 +12195,33 @@ body.is-lockin-focus-window .lockin-panel__actions button {
 
 .habit-week-table thead th.is-today {
   color: var(--color-text-accent);
-  background: color-mix(in srgb, var(--color-primary-light) 11%, var(--color-surface));
+  background: color-mix(in srgb, var(--color-primary-light) 24%, var(--color-surface-solid));
+  box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--color-primary-light) 82%, transparent);
 }
 
 .habit-week-table thead th.is-today strong {
   display: inline-grid;
-  min-width: 1.8rem;
-  min-height: 1.8rem;
+  min-width: 2rem;
+  min-height: 2rem;
   place-items: center;
   color: var(--color-on-primary);
   border-radius: 50%;
   background: linear-gradient(140deg, var(--color-primary-light), var(--color-primary-dark));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-primary-light) 28%, transparent);
 }
 
 .habit-week-table tbody td.is-today {
-  background: color-mix(in srgb, var(--color-primary-light) 12%, var(--color-surface));
-  box-shadow: inset 1px 0 color-mix(in srgb, var(--color-primary-light) 38%, transparent),
-    inset -1px 0 color-mix(in srgb, var(--color-primary-light) 38%, transparent);
+  background: color-mix(in srgb, var(--color-primary-light) 22%, var(--color-surface-solid));
+  box-shadow: inset 2px 0 color-mix(in srgb, var(--color-primary-light) 72%, transparent),
+    inset -2px 0 color-mix(in srgb, var(--color-primary-light) 72%, transparent);
 }
 
 .habit-week-table tbody td.is-today .habit-check {
   opacity: 1;
-  border-color: color-mix(in srgb, var(--color-primary-light) 52%, var(--color-border-glass));
-  box-shadow: 0 4px 14px color-mix(in srgb, var(--color-primary-light) 15%, transparent);
+  border-color: var(--color-primary-light);
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--color-primary-light) 22%, transparent),
+    0 4px 14px color-mix(in srgb, var(--color-primary-light) 24%, transparent);
 }
 
 :is([data-theme="ocean"], [data-theme="lavender"], [data-theme="midnight"]) .habit-week-table thead th.is-today strong {
@@ -16464,7 +16472,7 @@ body.nav-layout-sidebar .app-nav-secondary .app-nav-section + .app-nav-section {
   }
 
   .badge-preview-strip {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -19356,14 +19364,14 @@ body.nav-layout-sidebar.is-nav-collapsed .app-header .nav-label {
       linear-gradient(125deg, rgba(255, 255, 255, 0.28), transparent 46%),
       linear-gradient(
         145deg,
-        color-mix(in srgb, var(--color-surface) 66%, transparent),
-        color-mix(in srgb, var(--color-surface-alt) 60%, transparent)
+        color-mix(in srgb, var(--color-surface-solid) 94%, transparent),
+        color-mix(in srgb, var(--color-surface-solid) 90%, transparent)
       );
     box-shadow:
       0 12px 28px rgba(5, 15, 25, 0.16),
       inset 0 1px 0 rgba(255, 255, 255, 0.28);
-    backdrop-filter: blur(28px) saturate(175%);
-    -webkit-backdrop-filter: blur(28px) saturate(175%);
+    backdrop-filter: blur(34px) saturate(160%);
+    -webkit-backdrop-filter: blur(34px) saturate(160%);
     animation: navigation-glass-breathe 5.2s ease-in-out infinite;
   }
 
@@ -19673,61 +19681,21 @@ details[open] > .mobile-disclosure-summary::after {
   overflow-wrap: anywhere;
 }
 
-.dashboard-progress-disclosure,
+.dashboard-progress,
 .habit-analytics-disclosure,
 .habit-week-disclosure,
-.profile-weekly-disclosure,
-.badge-tier-disclosure {
+.badge-tier-section {
   display: grid;
   gap: 0.75rem;
   min-width: 0;
 }
 
-.dashboard-progress-disclosure__summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  padding: 0.85rem 0;
-  border-bottom: 1px solid var(--color-border-glass);
-  cursor: pointer;
-  list-style: none;
-}
-
-.dashboard-progress-disclosure__summary::-webkit-details-marker {
-  display: none;
-}
-
-.dashboard-progress-disclosure__summary > span:first-child {
-  display: grid;
-  gap: 0.2rem;
-}
-
-.dashboard-progress-disclosure__summary strong {
-  font-family: var(--font-display);
-  font-size: 1.15rem;
-}
-
-.dashboard-progress-disclosure__summary small {
-  color: var(--color-text-muted);
-}
-
-.dashboard-progress-disclosure__summary::after {
-  color: var(--color-text-accent);
-  content: "+";
-  font-size: 1.2rem;
-}
-
-.dashboard-progress-disclosure[open] > .dashboard-progress-disclosure__summary::after {
-  content: "−";
-}
-
-.dashboard-progress-disclosure__content {
+.dashboard-progress__content {
   display: grid;
   gap: var(--space-lg);
 }
 
-.dashboard-progress-disclosure__content > .dashboard-section {
+.dashboard-progress__content > .dashboard-section {
   margin: 0;
 }
 
@@ -19939,40 +19907,38 @@ details[open] > .mobile-disclosure-summary::after {
   font-size: 0.78rem;
 }
 
-.badge-tier-disclosure {
+.badge-tier-section {
   gap: 0.65rem;
 }
 
-.badge-tier-disclosure > .badge-grid {
+.badge-tier-section__header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.badge-tier-section__header h3,
+.badge-tier-section__header p {
+  margin: 0;
+}
+
+.badge-tier-section__header h3 {
+  font-size: 1.05rem;
+}
+
+.badge-tier-section__header p {
+  color: var(--color-text-muted);
+  font-size: 0.78rem;
+  text-align: right;
+}
+
+.badge-tier-section > .badge-grid {
   margin: 0;
 }
 
 .settings-desktop-note {
   display: none;
-}
-
-.device-sync__how > .device-sync__how-heading {
-  display: flex;
-  width: 100%;
-  align-items: center;
-  justify-content: flex-start;
-  cursor: pointer;
-  list-style: none;
-}
-
-.device-sync__how > .device-sync__how-heading::-webkit-details-marker {
-  display: none;
-}
-
-.device-sync__how > .device-sync__how-heading::after {
-  margin-left: auto;
-  color: var(--color-text-accent);
-  content: "+";
-  font-size: 1.2rem;
-}
-
-.device-sync__how[open] > .device-sync__how-heading::after {
-  content: "−";
 }
 
 .device-sync__how-heading strong {
@@ -20012,13 +19978,6 @@ details[open] > .mobile-disclosure-summary::after {
     text-overflow: clip;
   }
 
-  .dashboard-progress-disclosure__summary {
-    padding: 0.85rem 0.9rem;
-    border: 1px solid var(--color-border-glass);
-    border-radius: var(--radius-md);
-    background: color-mix(in srgb, var(--color-surface-alt) 70%, transparent);
-  }
-
   .dashboard-habits-card__empty {
     align-items: stretch;
   }
@@ -20038,8 +19997,7 @@ details[open] > .mobile-disclosure-summary::after {
   }
 
   .habit-analytics-disclosure,
-  .habit-week-disclosure,
-  .profile-weekly-disclosure {
+  .habit-week-disclosure {
     gap: 0.6rem;
   }
 
@@ -20239,37 +20197,6 @@ details[open] > .mobile-disclosure-summary::after {
 
   .device-sync__how-grid {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  .dashboard-challenge-fab {
-    position: static;
-    right: auto;
-    bottom: auto;
-    z-index: auto;
-    display: flex;
-    width: max-content;
-    height: auto;
-    min-height: 44px;
-    margin: 0 0 0 auto;
-    padding: 0.55rem 0.85rem;
-    border-radius: 999px;
-    animation: none;
-    touch-action: manipulation;
-  }
-
-  .dashboard-challenge-fab__icon {
-    width: 1.65rem;
-    height: 1.65rem;
-    flex-basis: 1.65rem;
-    font-size: 1.4rem;
-  }
-
-  .dashboard-challenge-fab__label {
-    display: block;
-  }
-
-  .dashboard-challenge-fab__grip {
-    display: none;
   }
 
   .sticky-notes-empty {

@@ -8886,14 +8886,8 @@ const views = {
       </form>
     </dialog>
 
-    <details class="dashboard-progress-disclosure" ${getMobileDisclosureAttributes("dashboard-progress")}>
-      <summary class="dashboard-progress-disclosure__summary">
-        <span>
-          <strong>Progress &amp; consistency</strong>
-          <small>XP, weekly activity, categories, and badges</small>
-        </span>
-      </summary>
-      <div class="dashboard-progress-disclosure__content">
+    <div class="dashboard-progress">
+      <div class="dashboard-progress__content">
         <section class="dashboard-section" aria-label="Progress and weekly activity">
           <div class="dashboard-progress-grid">
             <div class="card dashboard-xp-card">
@@ -8983,8 +8977,9 @@ const views = {
               </div>
             </div>
           </div>
+        </section>
       </div>
-    </details>
+    </div>
   `;
   },
   challenges: () => {
@@ -9209,13 +9204,13 @@ const views = {
           if (!filteredBadges.length) return "";
           const earnedInTier = badgeList.filter((badge) => state.unlockedBadgeIds.includes(badge.id)).length;
           return `
-            <details class="badge-tier-disclosure" ${getMobileDisclosureAttributes(`badges-${tier}`, tier === "easy")}>
-              <summary class="mobile-disclosure-summary">
-                <span><strong>${label}</strong><small>${earnedInTier} of ${badgeList.length} earned</small></span>
-                <span class="mobile-disclosure-summary__value">${filteredBadges.length} shown</span>
-              </summary>
+            <section class="badge-tier-section" aria-labelledby="badge-tier-${tier}-title">
+              <div class="badge-tier-section__header">
+                <h3 id="badge-tier-${tier}-title">${label}</h3>
+                <p>${earnedInTier} of ${badgeList.length} earned &middot; ${filteredBadges.length} shown</p>
+              </div>
               ${renderBadgeGrid(filteredBadges)}
-            </details>
+            </section>
           `;
         }).join("") : `<p class="empty-state text-muted">${filter === "unlocked" ? "No badges unlocked yet. Check in a habit or complete a challenge to earn your first." : "All badges unlocked. You’ve completed every milestone."}</p>`}
       </section>
@@ -9291,11 +9286,6 @@ const views = {
         ${renderXpBar()}
       </div>
 
-      <details class="profile-weekly-disclosure" ${getMobileDisclosureAttributes("profile-weekly")}>
-        <summary class="mobile-disclosure-summary">
-          <span><strong>Your week</strong><small>${weekStartLabel} – ${weekEndLabel}</small></span>
-          <span class="mobile-disclosure-summary__value">${weeklyActivity.totalWins} ${weeklyActivity.totalWins === 1 ? "win" : "wins"}</span>
-        </summary>
       <section class="profile-progress-section" aria-labelledby="profile-progress-title">
         <div class="profile-weekly-activity card">
           <div class="profile-weekly-activity__heading">
@@ -9318,7 +9308,6 @@ const views = {
           ${renderProfileWeeklyActivity(weeklyActivity)}
         </div>
       </section>
-      </details>
     `;
   },
   settings: () => `
@@ -9797,7 +9786,11 @@ function getDashboardFabBounds(fab) {
 }
 
 function applyDashboardFabPosition(fab) {
-  fab.title = "Add challenge · drag to reposition";
+  if (isMobileViewport()) {
+    fab.removeAttribute("title");
+  } else {
+    fab.title = "Add challenge · drag to reposition";
+  }
   const bounds = getDashboardFabBounds(fab);
   const position = dashboardFabPosition || { x: 1, y: 1 };
   const left = bounds.minLeft + position.x * (bounds.maxLeft - bounds.minLeft);
@@ -9810,7 +9803,7 @@ function applyDashboardFabPosition(fab) {
 
 window.addEventListener("resize", () => {
   const fab = document.getElementById("dashboard-challenge-fab");
-  if (!fab || isMobileViewport()) return;
+  if (!fab) return;
   requestAnimationFrame(() => {
     if (fab.isConnected) applyDashboardFabPosition(fab);
   });
@@ -9831,9 +9824,7 @@ function attachDashboardFabHandlers(fab, dialog) {
   };
 
   if (isMobileViewport()) {
-    fab.title = "Add challenge";
-    fab.addEventListener("click", openQuickAdd);
-    return;
+    fab.removeAttribute("title");
   }
 
   applyDashboardFabPosition(fab);
