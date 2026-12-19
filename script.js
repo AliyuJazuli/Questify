@@ -20,6 +20,7 @@
 const appRoot = document.getElementById("app");
 const mainEl = document.querySelector(".app-main");
 let dashboardFabPosition = null;
+let dashboardFabResizeObserver = null;
 
 if (!appRoot || !mainEl) {
   console.error("Fatal: required app containers not found in HTML.");
@@ -125,6 +126,7 @@ function getDefaultState() {
     legalAcceptance: null,
     unlockedBadgeIds: [],
     notifications: [],
+    monthlySummaries: [],
     preferences: {
       theme: "midnight",
     fontFamily: "theme",
@@ -266,6 +268,10 @@ function initializeDeviceSync() {
       getState: () => state,
       calculateLevel,
       applyMergedState: () => {
+        state.habits = (state.habits || []).map((habit) => ({
+          ...habit,
+          completedDatesRecordedOn: normalizeHabitRecordedOnMap(habit),
+        }));
         checkBadges({ skipSave: true });
         saveState();
         applyTheme();
@@ -278,6 +284,29 @@ function initializeDeviceSync() {
   } catch (error) {
     console.error("Could not initialize device sync:", error);
   }
+}
+
+function normalizeHabitRecordedOnMap(habit) {
+  const savedRecordedOn = habit.completedDatesRecordedOn &&
+    typeof habit.completedDatesRecordedOn === "object" &&
+    !Array.isArray(habit.completedDatesRecordedOn)
+    ? habit.completedDatesRecordedOn
+    : {};
+  const recordedOn = {};
+  (Array.isArray(habit.completedDates) ? habit.completedDates : []).forEach((date) => {
+    if (!isValidDateString(date)) return;
+    if (typeof savedRecordedOn[date] === "string" && isValidDateString(savedRecordedOn[date])) {
+      recordedOn[date] = savedRecordedOn[date];
+      return;
+    }
+    const recordedAt = habit.completedDatesRecordedAt?.[date];
+    if (typeof recordedAt !== "string") return;
+    const recordedDate = new Date(recordedAt);
+    if (Number.isFinite(recordedDate.getTime())) {
+      recordedOn[date] = formatLocalDateString(recordedDate);
+    }
+  });
+  return recordedOn;
 }
 
 function loadState() {
@@ -347,6 +376,7 @@ function loadState() {
                 completedDates: Array.isArray(habit.completedDates)
                   ? [...new Set(habit.completedDates.filter((date) => /^\d{4}-\d{2}-\d{2}$/.test(date)))]
                   : [],
+                completedDatesRecordedOn: normalizeHabitRecordedOnMap(habit),
                 xpAwardedDates: Array.isArray(habit.xpAwardedDates)
                   ? [...new Set(habit.xpAwardedDates.filter((date) => /^\d{4}-\d{2}-\d{2}$/.test(date)))]
                   : [],
@@ -358,6 +388,35 @@ function loadState() {
                   : [],
               }))
           : defaultState.habits,
+        monthlySummaries: Array.isArray(savedState.monthlySummaries)
+          ? savedState.monthlySummaries
+              .filter((summary) =>
+                summary && /^\d{4}-(0[1-9]|1[0-2])$/.test(summary.id || "") &&
+                summary.startDate === `${summary.id}-01` &&
+                isValidDateString(summary.startDate) && isValidDateString(summary.endDate)
+              )
+              .map((summary) => ({
+                ...summary,
+                habits: Array.isArray(summary.habits)
+                  ? summary.habits.filter((habit) =>
+                      habit && typeof habit.habitId === "string" &&
+                      typeof habit.title === "string" &&
+                      Number.isFinite(habit.percent) &&
+                      Number.isFinite(habit.completed) &&
+                      Number.isFinite(habit.expected)
+                    )
+                  : [],
+                habitCheckins: Number.isFinite(summary.habitCheckins) ? summary.habitCheckins : 0,
+                expectedHabitCheckins: Number.isFinite(summary.expectedHabitCheckins)
+                  ? summary.expectedHabitCheckins
+                  : 0,
+                habitPercent: Number.isFinite(summary.habitPercent) ? summary.habitPercent : 0,
+                challengeCount: Number.isFinite(summary.challengeCount) ? summary.challengeCount : 0,
+                lockInCount: Number.isFinite(summary.lockInCount) ? summary.lockInCount : 0,
+                totalWins: Number.isFinite(summary.totalWins) ? summary.totalWins : 0,
+              }))
+          : [],
+        notifications: Array.isArray(savedState.notifications) ? savedState.notifications : [],
         habitXpLedger: Array.isArray(savedState.habitXpLedger)
           ? savedState.habitXpLedger.filter((entry) =>
               entry && typeof entry.habitId === "string" &&
@@ -453,6 +512,8 @@ window.__questifyState = state;
 // -------------------------------------
 let currentView = "dashboard";
 let isEditingName = false;
+let profileSummaryMonth = null;
+let monthlySummaryCheckIntervalId = null;
 let searchQuery = "";
 let statusFilter = "all"; // "all" | "active" | "completed" | "archived"
 let dueFilter = "all"; // "all" | "today" | "week" - which challenges show by scheduled date
@@ -700,6 +761,8 @@ function acceptCurrentPolicies() {
     acceptedAt: new Date().toISOString(),
   };
   saveState();
+  ensureMonthlySummaryArchive();
+  startMonthlySummaryChecks();
   loadAnalyticsAfterConsent();
   initializeDeviceSync();
   navigateTo(isOnboarded()
@@ -1435,6 +1498,10 @@ function toggleHabitCompletion(id, dateStr = getTodayDateString()) {
     typeof habit.completedDatesRecordedAt === "object"
     ? habit.completedDatesRecordedAt
     : {};
+  habit.completedDatesRecordedOn = habit.completedDatesRecordedOn &&
+    typeof habit.completedDatesRecordedOn === "object"
+    ? habit.completedDatesRecordedOn
+    : {};
   habit.xpAwardedDates = Array.isArray(habit.xpAwardedDates) ? habit.xpAwardedDates : [];
   let xpAwarded = 0;
 
@@ -1442,12 +1509,14 @@ function toggleHabitCompletion(id, dateStr = getTodayDateString()) {
   if (completionIndex >= 0) {
     habit.completedDates.splice(completionIndex, 1);
     delete habit.completedDatesRecordedAt[dateStr];
+    delete habit.completedDatesRecordedOn[dateStr];
     saveState();
     return true;
   }
 
   habit.completedDates.push(dateStr);
   habit.completedDatesRecordedAt[dateStr] = new Date().toISOString();
+  habit.completedDatesRecordedOn[dateStr] = getTodayDateString();
   if (!habit.xpAwardedDates.includes(dateStr)) {
     habit.xpAwardedDates.push(dateStr);
     const reward = CONFIG.HABIT_XP_REWARDS[habit.difficulty] || CONFIG.HABIT_XP_REWARDS.medium;
@@ -1526,6 +1595,10 @@ function getHabitCompletionDates(s = state) {
 }
 
 function isHabitCompletionOnRecordedDate(habit, dateStr) {
+  const recordedOn = habit.completedDatesRecordedOn?.[dateStr];
+  if (typeof recordedOn === "string" && isValidDateString(recordedOn)) {
+    return recordedOn === dateStr;
+  }
   const recordedAt = habit.completedDatesRecordedAt?.[dateStr];
   if (!recordedAt) return true;
   const recordedDate = new Date(recordedAt);
@@ -1859,6 +1932,136 @@ function getHabitAnalytics(period = "week", referenceDate = new Date(`${getToday
   };
 }
 
+function getMonthBounds(monthKey) {
+  if (!/^\d{4}-\d{2}$/.test(monthKey)) {
+    throw new RangeError(`Unsupported summary month: ${monthKey}`);
+  }
+  const [year, month] = monthKey.split("-").map(Number);
+  const lastDay = new Date(year, month, 0).getDate();
+  return {
+    startDate: `${monthKey}-01`,
+    endDate: `${monthKey}-${String(lastDay).padStart(2, "0")}`,
+  };
+}
+
+function createMonthlySummary(monthKey) {
+  const { startDate, endDate } = getMonthBounds(monthKey);
+  const habits = (state.habits || []).map((habit) => {
+    const completedDates = new Set(
+      Array.isArray(habit.completedDates) ? habit.completedDates : []
+    );
+    let expected = 0;
+    let completed = 0;
+    for (let date = startDate; date <= endDate; date = addDaysToDateString(date, 1)) {
+      if (!isHabitEligibleOnDate(habit, date)) continue;
+      expected += 1;
+      if (completedDates.has(date)) completed += 1;
+    }
+    return {
+      habitId: habit.id,
+      title: formatHabitTitleForDisplay(habit.title),
+      completed,
+      expected,
+      percent: getPrecisePercentage(completed, expected),
+    };
+  }).filter((habit) => habit.expected > 0)
+    .sort((a, b) => b.percent - a.percent || b.completed - a.completed);
+  const completions = habits.reduce((total, habit) => total + habit.completed, 0);
+  const expected = habits.reduce((total, habit) => total + habit.expected, 0);
+  const monthChallenges = (state.challenges || []).filter((challenge) => {
+    if (!challenge.completed) return false;
+    const completedDate = typeof challenge.dateCompleted === "string"
+      ? challenge.dateCompleted.slice(0, 10)
+      : "";
+    return completedDate >= startDate && completedDate <= endDate;
+  });
+  const regularChallenges = monthChallenges.filter((challenge) => !challenge.isLockIn).length;
+  const lockIns = monthChallenges.length - regularChallenges;
+
+  return {
+    id: monthKey,
+    startDate,
+    endDate,
+    generatedAt: new Date().toISOString(),
+    habitCheckins: completions,
+    expectedHabitCheckins: expected,
+    habitPercent: getPrecisePercentage(completions, expected),
+    challengeCount: regularChallenges,
+    lockInCount: lockIns,
+    totalWins: completions + monthChallenges.length,
+    habits,
+    notificationRecordedAt: null,
+    systemNotificationSentAt: null,
+  };
+}
+
+function getLatestClosedMonthKey(today = getTodayDateString()) {
+  const firstOfCurrentMonth = new Date(`${today.slice(0, 7)}-01T00:00:00`);
+  firstOfCurrentMonth.setDate(firstOfCurrentMonth.getDate() - 1);
+  return formatLocalDateString(firstOfCurrentMonth).slice(0, 7);
+}
+
+function ensureMonthlySummaryArchive() {
+  const latestClosedMonth = getLatestClosedMonthKey();
+  const historyDates = (state.habits || []).flatMap((habit) => [
+    habit.createdDate,
+    ...(Array.isArray(habit.completedDates) ? habit.completedDates : []),
+  ]).concat((state.challenges || []).flatMap((challenge) => [
+    typeof challenge.dateCreated === "string" ? challenge.dateCreated.slice(0, 10) : "",
+    typeof challenge.dateCompleted === "string" ? challenge.dateCompleted.slice(0, 10) : "",
+  ])).filter(isValidDateString).filter((date) => date <= `${latestClosedMonth}-31`).sort();
+  if (!historyDates.length) return;
+
+  let monthKey = historyDates[0].slice(0, 7);
+  const existingMonths = new Set(
+    (state.monthlySummaries || []).map((summary) => summary.id)
+  );
+  let changed = false;
+  while (monthKey <= latestClosedMonth) {
+    if (!existingMonths.has(monthKey)) {
+      state.monthlySummaries.push(createMonthlySummary(monthKey));
+      existingMonths.add(monthKey);
+      changed = true;
+    }
+    const nextMonth = new Date(`${monthKey}-01T00:00:00`);
+    nextMonth.setMonth(nextMonth.getMonth() + 1);
+    monthKey = `${nextMonth.getFullYear()}-${String(nextMonth.getMonth() + 1).padStart(2, "0")}`;
+  }
+  if (changed) {
+    state.monthlySummaries.sort((a, b) => b.id.localeCompare(a.id));
+    saveState();
+  }
+
+  const latestSummary = state.monthlySummaries.find((summary) => summary.id === latestClosedMonth);
+  if (!latestSummary || latestSummary.notificationRecordedAt) return;
+  const monthLabel = new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric" })
+    .format(new Date(`${latestSummary.startDate}T00:00:00`));
+  latestSummary.notificationRecordedAt = new Date().toISOString();
+  addNotification(`Your ${monthLabel} habit summary is ready in Profile.`, "calendar", {
+    allowDuringQuiet: true,
+  });
+  if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+    void showSystemNotification(
+      "Questify · Monthly summary",
+      `Your ${monthLabel} report is ready in Profile.`,
+      `questify-monthly-summary-${latestSummary.id}`,
+      { url: "./#profile" }
+    ).then((delivered) => {
+      if (!delivered) return;
+      latestSummary.systemNotificationSentAt = new Date().toISOString();
+      saveState();
+    });
+  }
+  saveState();
+}
+
+function startMonthlySummaryChecks() {
+  if (monthlySummaryCheckIntervalId ||
+      isFloatingPopupWindow || isStickyNoteWindow || isLockInTimerWindow ||
+      isLockInFocusWindow || isSessionNoteWindow) return;
+  monthlySummaryCheckIntervalId = window.setInterval(ensureMonthlySummaryArchive, 15 * 60 * 1000);
+}
+
 // -------------------------------------
 // Challenges: archive system
 // -------------------------------------
@@ -2153,6 +2356,7 @@ function startLockIn(title, targetMinutes, difficulty = "medium", quietFocusEnab
     breakDurationMinutes: 5,
     wasInterrupted: false,
     notifiedAtTarget: false,
+    notifiedOvertimeIntervals: 0,
     actualMinutes: null,
     sessionNote: "",
     sessionNoteColor: getRandomLockInNoteColor(),
@@ -2252,6 +2456,7 @@ function addLockInTime(id, extraMinutes) {
   challenge.targetMinutes = Math.min(480, challenge.targetMinutes + extraMinutes);
   // Allow a fresh "time's up" notification once the new, later target is reached.
   challenge.notifiedAtTarget = false;
+  challenge.notifiedOvertimeIntervals = 0;
   saveState();
 }
 
@@ -2434,12 +2639,27 @@ function updateLockInTimerDisplay() {
 
     if (!active.notifiedAtTarget && !active.isPaused) {
       active.notifiedAtTarget = true;
+      active.notifiedOvertimeIntervals = 0;
+      saveState();
+      if (overBy < 15 * 60) {
+        notifyLockInLifecycle(
+          `Lock In time's up for "${active.title}" - you can keep going!`,
+          `questify-lockin-target-${active.id}-${active.targetMinutes}`
+        );
+        if (!areQuestifyNotificationsMuted()) triggerCompletionFeedback();
+      }
+    }
+    const overtimeIntervals = Math.floor(overBy / (15 * 60));
+    const lastNotifiedInterval = Number.isFinite(active.notifiedOvertimeIntervals)
+      ? active.notifiedOvertimeIntervals
+      : 0;
+    if (!active.isPaused && overtimeIntervals > lastNotifiedInterval) {
+      active.notifiedOvertimeIntervals = overtimeIntervals;
       saveState();
       notifyLockInLifecycle(
-        `Lock In time's up for "${active.title}" - you can keep going!`,
-        `questify-lockin-target-${active.id}-${active.targetMinutes}`
+        `Lock In is still going for "${active.title}" — ${formatLockInClock(overBy)} overtime.`,
+        `questify-lockin-overtime-${active.id}-${active.targetMinutes}-${overtimeIntervals}`
       );
-      if (!areQuestifyNotificationsMuted()) triggerCompletionFeedback();
     }
   } else {
     if (timeEl) {
@@ -3545,7 +3765,7 @@ function notifyLockInLifecycle(message, tag) {
   void showSystemNotification("Questify · Lock In", message, tag);
 }
 
-async function showSystemNotification(title, body, tag) {
+async function showSystemNotification(title, body, tag, data = null) {
   if (typeof Notification === "undefined" || Notification.permission !== "granted") return false;
 
   const options = {
@@ -3554,6 +3774,7 @@ async function showSystemNotification(title, body, tag) {
     badge: "./favicon-32.png",
     tag,
     renotify: false,
+    ...(data ? { data } : {}),
   };
   try {
     const registration = await navigator.serviceWorker?.getRegistration();
@@ -4137,7 +4358,7 @@ function getIntensityLevel(count) {
 }
 
 // -------------------------------------
-// Daily habit progress: one expected check-in per active habit for today.
+// Daily goal progress counts each completed habit check-in, challenge, or Lock In once.
 // -------------------------------------
 function getTodayCompletedCount(s = state) {
   return getTodayCompletedChallengeCount(s) + getTodayCompletedHabitCount(s);
@@ -4155,9 +4376,12 @@ function getTodayCompletedHabitCount(s = state) {
 }
 
 function getDailyGoalProgress() {
-  const habits = getActiveHabits();
-  const rate = getFixedHabitPeriodCompletionRate(habits, getTodayDateString(), getTodayDateString());
-  return { completed: rate.completed, goal: rate.expected, percent: rate.percent };
+  const completed = getTodayCompletedCount();
+  const goal = Math.min(20, Math.max(
+    1,
+    Number(state.user.dailyGoal) || CONFIG.DEFAULT_DAILY_GOAL
+  ));
+  return { completed, goal, percent: getPrecisePercentage(completed, goal) };
 }
 
 function setDailyGoal(goal) {
@@ -4348,6 +4572,106 @@ function getCurrentWeekActivitySummary() {
   };
 }
 
+function renderMonthlyHabitGroup(title, description, habits) {
+  const rows = habits.length
+    ? habits.slice(0, 5).map((habit) => `
+        <li>
+          <span>${escapeHTML(habit.title)}</span>
+          <strong>${formatPercentage(habit.percent)}% · ${habit.completed}/${habit.expected}</strong>
+        </li>
+      `).join("")
+    : `<li class="profile-monthly-summary__empty">No habits in this range.</li>`;
+  const remaining = Math.max(0, habits.length - 5);
+  return `
+    <section class="profile-monthly-summary__group">
+      <div>
+        <h4>${title}</h4>
+        <p>${description}</p>
+      </div>
+      <ul>${rows}</ul>
+      ${remaining ? `<small>and ${remaining} more</small>` : ""}
+    </section>
+  `;
+}
+
+function renderProfileMonthlySummary() {
+  const summaries = Array.isArray(state.monthlySummaries)
+    ? [...state.monthlySummaries].sort((a, b) => b.id.localeCompare(a.id))
+    : [];
+  const summary = summaries.find((item) => item.id === profileSummaryMonth) || summaries[0] || null;
+  const notificationSupported = typeof Notification !== "undefined";
+  const notificationPermission = notificationSupported ? Notification.permission : "unsupported";
+  const notificationControl = notificationPermission === "default"
+    ? `<button type="button" class="btn-secondary btn-sm" data-enable-monthly-notifications>Enable system alerts</button>`
+    : notificationPermission === "granted"
+    ? `<span class="profile-monthly-summary__notification-status">System alerts enabled</span>`
+    : notificationPermission === "denied"
+    ? `<span class="profile-monthly-summary__notification-status">Allow alerts in browser settings to receive system notifications.</span>`
+    : `<span class="profile-monthly-summary__notification-status">System notifications aren’t supported in this browser.</span>`;
+
+  if (!summary) {
+    return `
+      <section class="card profile-monthly-summary" aria-labelledby="profile-monthly-summary-title">
+        <header class="profile-monthly-summary__header">
+          <div>
+            <p class="dashboard-section__eyebrow">YOUR PROGRESS, PRESERVED</p>
+            <h3 id="profile-monthly-summary-title">Monthly summaries</h3>
+          </div>
+        </header>
+        <p class="profile-monthly-summary__empty-state">Your first report will appear after a month with recorded activity is complete.</p>
+        <div class="profile-monthly-summary__notification">${notificationControl}</div>
+      </section>
+    `;
+  }
+
+  const monthLabel = new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric" })
+    .format(new Date(`${summary.startDate}T00:00:00`));
+  const consistent = summary.habits.filter((habit) => habit.percent >= 80);
+  const middle = summary.habits.filter((habit) => habit.percent >= 40 && habit.percent < 80);
+  const needsImprovement = summary.habits.filter((habit) => habit.percent < 40);
+
+  return `
+    <section class="card profile-monthly-summary" aria-labelledby="profile-monthly-summary-title">
+      <header class="profile-monthly-summary__header">
+        <div>
+          <p class="dashboard-section__eyebrow">YOUR PROGRESS, PRESERVED</p>
+          <h3 id="profile-monthly-summary-title">Monthly summaries</h3>
+        </div>
+        <label class="profile-monthly-summary__month">
+          <span class="sr-only">Past monthly report</span>
+          <select id="profile-monthly-summary-month" class="date-input">
+            ${summaries.map((item) => {
+              const label = new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric" })
+                .format(new Date(`${item.startDate}T00:00:00`));
+              return `<option value="${escapeAttribute(item.id)}" ${item.id === summary.id ? "selected" : ""}>${escapeHTML(label)}</option>`;
+            }).join("")}
+          </select>
+        </label>
+      </header>
+      <div class="profile-monthly-summary__notification">${notificationControl}</div>
+      <div class="profile-monthly-summary__overview">
+        <div class="profile-monthly-summary__rate">
+          <strong>${formatPercentage(summary.habitPercent)}%</strong>
+          <span>habit completion · ${summary.habitCheckins}/${summary.expectedHabitCheckins}</span>
+          <div class="habit-progress-track" role="progressbar" aria-label="${escapeAttribute(monthLabel)} habit completion" aria-valuenow="${summary.habitPercent}" aria-valuemin="0" aria-valuemax="100">
+            <span style="width:${summary.habitPercent}%"></span>
+          </div>
+        </div>
+        <div class="profile-monthly-summary__metrics">
+          <div><strong>${summary.totalWins}</strong><span>Total wins</span></div>
+          <div><strong>${summary.challengeCount}</strong><span>Challenges</span></div>
+          <div><strong>${summary.lockInCount}</strong><span>Lock Ins</span></div>
+        </div>
+      </div>
+      <div class="profile-monthly-summary__groups">
+        ${renderMonthlyHabitGroup("Most consistent", "80% or higher", consistent)}
+        ${renderMonthlyHabitGroup("In the middle", "40% to 79%", middle)}
+        ${renderMonthlyHabitGroup("Needs improvement", "Below 40%", needsImprovement)}
+      </div>
+    </section>
+  `;
+}
+
 function renderProfileWeeklyActivity(summary) {
   const today = getTodayDateString();
   const startLabel = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" })
@@ -4477,7 +4801,7 @@ function renderTodaySummaryCard() {
         aria-valuemin="0"
         aria-valuemax="${progress.goal}"
         aria-valuenow="${completedForGoal}"
-        aria-valuetext="${completedForGoal} of ${progress.goal} goal check-ins"
+        aria-valuetext="${completedForGoal} of ${progress.goal} daily goal actions"
       >
         <svg viewBox="0 0 80 80" class="today-summary__ring-svg" aria-hidden="true">
           <defs>
@@ -4501,13 +4825,13 @@ function renderTodaySummaryCard() {
         </div>
       </div>
       <div class="dashboard-goal-summary__copy">
-        <span id="dashboard-goal-progress-label">Daily habit check-ins</span>
+        <span id="dashboard-goal-progress-label">Daily goal actions</span>
         <strong>
-          ${progress.goal === 0
-            ? "Add a habit to begin"
-            : remaining === 0
-            ? "All habits complete"
-            : `${remaining} more ${remaining === 1 ? "check-in" : "check-ins"} to go`}
+          ${remaining === 0
+            ? "Daily goal complete"
+            : progress.completed === 0
+            ? "Start with one small win"
+            : `${remaining} more ${remaining === 1 ? "action" : "actions"} to go`}
         </strong>
         <button type="button" class="dashboard-goal-summary__edit" data-open-daily-goal-settings aria-label="Edit daily goal in settings">
           Edit daily goal
@@ -8889,20 +9213,7 @@ const views = {
     <div class="dashboard-progress">
       <div class="dashboard-progress__content">
         <section class="dashboard-section" aria-label="Progress and weekly activity">
-          <div class="dashboard-progress-grid">
-            <div class="card dashboard-xp-card">
-              <div class="dashboard-xp-card__stats">
-                <div class="stat-card">
-                  <div class="stat-value">${state.user.xp}</div>
-                  <div class="stat-label text-muted">Total XP</div>
-                </div>
-                <div class="stat-card">
-                  <div class="stat-value">${getCompletedChallenges().length}</div>
-                  <div class="stat-label text-muted">Challenges completed</div>
-                </div>
-              </div>
-              ${renderXpBar()}
-            </div>
+          <div class="dashboard-insights-grid" aria-label="Weekly progress">
             <div class="card dashboard-activity-card">
               <div class="dashboard-card-heading">
                 <div>
@@ -8937,8 +9248,8 @@ const views = {
                 `;
               })()}
             </div>
-
-          <div class="dashboard-insights-grid" aria-label="Weekly insights and badges">
+          </div>
+          <div class="dashboard-bottom-insights-grid" aria-label="Weekly activity by category and recent badges">
             <div class="card dashboard-category-card">
               <div class="dashboard-card-heading">
                 <div>
@@ -9142,7 +9453,7 @@ const views = {
     const mediumBadges = sortBadgesByDifficulty(BADGES.filter((b) => b.tier === "medium"));
     const hardBadges = sortBadgesByDifficulty(BADGES.filter((b) => b.tier === "hard"));
     const unlockedCount = state.unlockedBadgeIds.length;
-    const filter = badgeFilter || (isMobileViewport() ? "next" : "all");
+    const filter = badgeFilter || "all";
     const allBadges = [...easyBadges, ...mediumBadges, ...hardBadges];
     const unlockedBadges = allBadges.filter((badge) => state.unlockedBadgeIds.includes(badge.id));
     const lockedBadges = allBadges.filter((badge) => !state.unlockedBadgeIds.includes(badge.id));
@@ -9308,6 +9619,8 @@ const views = {
           ${renderProfileWeeklyActivity(weeklyActivity)}
         </div>
       </section>
+
+      ${renderProfileMonthlySummary()}
     `;
   },
   settings: () => `
@@ -9457,11 +9770,11 @@ const views = {
     <section class="settings-section card settings-goal-card" aria-labelledby="daily-goal-settings-title">
       <div class="settings-card-heading">
         <h3 id="daily-goal-settings-title" tabindex="-1">Daily goal</h3>
-        <p class="text-muted">Choose how many check-ins count toward your goal.</p>
+        <p class="text-muted">Each completed habit check-in, challenge, or Lock In counts as one action toward this daily target.</p>
       </div>
       <div class="settings-row">
         <div>
-          <label for="daily-goal-input">Check-ins per day</label>
+          <label for="daily-goal-input">Actions per day</label>
         </div>
         <input
           type="number"
@@ -9771,18 +10084,24 @@ function getDashboardFabBounds(fab) {
   const margin = 16;
   const width = fab.offsetWidth;
   const height = fab.offsetHeight;
-  const minLeft = margin;
-  const maxLeft = Math.max(minLeft, window.innerWidth - width - margin);
-  let maxTop = Math.max(margin, window.innerHeight - height - margin);
+  const viewport = window.visualViewport;
+  const viewportLeft = viewport?.offsetLeft || 0;
+  const viewportTop = viewport?.offsetTop || 0;
+  const viewportRight = viewport ? viewportLeft + viewport.width : window.innerWidth;
+  const viewportBottom = viewport ? viewportTop + viewport.height : window.innerHeight;
+  const minLeft = viewportLeft + margin;
+  const maxLeft = Math.max(minLeft, viewportRight - width - margin);
+  const minTop = viewportTop + margin;
+  let maxTop = Math.max(minTop, viewportBottom - height - margin);
   const nav = document.querySelector(".app-nav");
   if (document.body.classList.contains("nav-layout-bottom") && nav) {
     const navStyle = getComputedStyle(nav);
     const navRect = nav.getBoundingClientRect();
-    if (navStyle.visibility !== "hidden" && navRect.height && navRect.top < window.innerHeight) {
-      maxTop = Math.max(margin, Math.min(maxTop, navRect.top - height - margin));
+    if (navStyle.visibility !== "hidden" && navRect.height && navRect.top < viewportBottom) {
+      maxTop = Math.max(minTop, Math.min(maxTop, navRect.top - height - margin));
     }
   }
-  return { minLeft, maxLeft, minTop: margin, maxTop };
+  return { minLeft, maxLeft, minTop, maxTop };
 }
 
 function applyDashboardFabPosition(fab) {
@@ -9801,13 +10120,16 @@ function applyDashboardFabPosition(fab) {
   fab.style.bottom = "auto";
 }
 
-window.addEventListener("resize", () => {
+function repositionDashboardFab() {
   const fab = document.getElementById("dashboard-challenge-fab");
   if (!fab) return;
   requestAnimationFrame(() => {
     if (fab.isConnected) applyDashboardFabPosition(fab);
   });
-});
+}
+
+window.addEventListener("resize", repositionDashboardFab);
+window.visualViewport?.addEventListener("resize", repositionDashboardFab);
 
 function attachDashboardFabHandlers(fab, dialog) {
   const openQuickAdd = () => {
@@ -9828,6 +10150,15 @@ function attachDashboardFabHandlers(fab, dialog) {
   }
 
   applyDashboardFabPosition(fab);
+  dashboardFabResizeObserver?.disconnect();
+  if (typeof ResizeObserver === "function") {
+    dashboardFabResizeObserver = new ResizeObserver(() => {
+      if (fab.isConnected) requestAnimationFrame(() => applyDashboardFabPosition(fab));
+    });
+    dashboardFabResizeObserver.observe(fab);
+    const nav = document.querySelector(".app-nav");
+    if (nav) dashboardFabResizeObserver.observe(nav);
+  }
   let pointer = null;
   let suppressClickUntil = 0;
 
@@ -9872,7 +10203,11 @@ function attachDashboardFabHandlers(fab, dialog) {
 
     const bounds = getDashboardFabBounds(fab);
     const rect = fab.getBoundingClientRect();
-    const left = rect.left + rect.width / 2 < window.innerWidth / 2
+    const viewport = window.visualViewport;
+    const viewportCenter = viewport
+      ? viewport.offsetLeft + viewport.width / 2
+      : window.innerWidth / 2;
+    const left = rect.left + rect.width / 2 < viewportCenter
       ? bounds.minLeft
       : bounds.maxLeft;
     const top = Math.max(bounds.minTop, Math.min(bounds.maxTop, rect.top));
@@ -11035,6 +11370,53 @@ function attachProfileHandlers() {
   document.querySelectorAll("[data-profile-best-day]").forEach((button) => {
     button.addEventListener("click", () => openCalendarDay(button.dataset.profileBestDay));
   });
+
+  const summaryMonthSelect = document.getElementById("profile-monthly-summary-month");
+  if (summaryMonthSelect) {
+    summaryMonthSelect.addEventListener("change", () => {
+      profileSummaryMonth = summaryMonthSelect.value;
+      renderView();
+    });
+  }
+
+  const enableMonthlyNotifications = document.querySelector("[data-enable-monthly-notifications]");
+  if (enableMonthlyNotifications) {
+    enableMonthlyNotifications.addEventListener("click", async () => {
+      if (typeof Notification === "undefined") {
+        showToast("System notifications are not supported in this browser.", "info");
+        return;
+      }
+      let permission;
+      try {
+        permission = await Notification.requestPermission();
+      } catch (error) {
+        console.error("Could not request monthly summary notification permission:", error);
+        showToast("Questify could not request notification permission.");
+        return;
+      }
+      if (permission !== "granted") {
+        showToast("Allow notifications in your browser settings to receive system alerts.", "info");
+        renderView();
+        return;
+      }
+      const selectedSummary = (state.monthlySummaries || [])
+        .find((summary) => summary.id === profileSummaryMonth) || state.monthlySummaries?.[0];
+      if (selectedSummary) {
+        const monthLabel = new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric" })
+          .format(new Date(`${selectedSummary.startDate}T00:00:00`));
+        const delivered = await showSystemNotification(
+          "Questify · Monthly summary",
+          `Your ${monthLabel} report is ready in Profile.`,
+          `questify-monthly-summary-${selectedSummary.id}`,
+          { url: "./#profile" }
+        );
+        if (delivered) selectedSummary.systemNotificationSentAt = new Date().toISOString();
+        saveState();
+      }
+      showToast("System alerts are enabled.", "success");
+      renderView();
+    });
+  }
 
   const editBtn = document.getElementById("edit-name-btn");
   if (editBtn) {
@@ -12788,6 +13170,8 @@ function init() {
     return;
   }
 
+  ensureMonthlySummaryArchive();
+  startMonthlySummaryChecks();
   initializeDeviceSync();
   loadAnalyticsAfterConsent();
   checkBadges();

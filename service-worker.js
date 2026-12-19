@@ -2,7 +2,7 @@
 // the old cache instead of serving stale assets. This must change on every
 // deploy - a byte-identical service-worker.js never triggers a browser
 // update check, so the old cache (and old app code) would be served forever.
-const CACHE_NAME = "questify-cache-v192";
+const CACHE_NAME = "questify-cache-v196";
 
 const APP_SHELL = [
   "./",
@@ -71,13 +71,22 @@ self.addEventListener("periodicsync", (event) => {
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
+  const requestedUrl = new URL(event.notification.data?.url || "./", self.registration.scope);
+  const targetUrl = requestedUrl.origin === self.location.origin
+    ? requestedUrl
+    : new URL("./", self.registration.scope);
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
       const appClient = clients.find((client) =>
-        new URL(client.url).origin === self.location.origin
+        new URL(client.url).origin === targetUrl.origin
       );
-      if (appClient) return appClient.focus();
-      return self.clients.openWindow("./");
+      if (appClient) {
+        if (typeof appClient.navigate !== "function") return appClient.focus();
+        return appClient.navigate(targetUrl.href).then((navigatedClient) =>
+          (navigatedClient || appClient).focus()
+        );
+      }
+      return self.clients.openWindow(targetUrl.href);
     })
   );
 });

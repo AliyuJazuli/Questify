@@ -9,7 +9,9 @@
   const JSQR_URL = "https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js";
   const INVITE_LIFETIME_MS = 10 * 60 * 1000;
   const LEGACY_INVITE_LIFETIME_MS = 5 * 60 * 1000;
-  const ENTITY_TYPES = ["habits", "challenges", "notes", "habitXpLedger"];
+  const ENTITY_TYPES = ["habits", "challenges", "notes", "habitXpLedger", "monthlySummaries"];
+  const MAX_SCANNER_DECODE_DIMENSION = 960;
+  const SCANNER_DECODE_INTERVAL_MS = 200;
   const RESERVED_ENTITY_IDS = new Set(Object.getOwnPropertyNames(Object.prototype));
   const PROFILE_FIELDS = new Set([
     "name",
@@ -258,6 +260,7 @@
       challenges: clone((source.challenges || []).filter((item) => !item.isLockIn || item.completed)),
       notes: clone(source.notes || []),
       habitXpLedger: clone(source.habitXpLedger || []),
+      monthlySummaries: clone(source.monthlySummaries || []),
       unlockedBadgeIds: [...new Set(source.unlockedBadgeIds || [])],
     };
     return shared;
@@ -322,6 +325,47 @@
       return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : null;
     }
     return Boolean(value);
+  }
+
+  function sanitizeMonthlySummary(value, id) {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(id || "") ||
+        !value || value.id !== id || value.startDate !== `${id}-01` ||
+        !Array.isArray(value.habits)) return null;
+    const [year, month] = id.split("-").map(Number);
+    const lastDay = new Date(year, month, 0).getDate();
+    const expectedEndDate = `${id}-${String(lastDay).padStart(2, "0")}`;
+    if (value.endDate !== expectedEndDate) return null;
+    const safeCount = (number) =>
+      Number.isFinite(number) ? Math.max(0, Math.floor(number)) : 0;
+    return {
+      ...value,
+      habits: value.habits.filter((habit) =>
+        habit && isValidEntityId(habit.habitId) &&
+        typeof habit.title === "string" &&
+        Number.isFinite(habit.percent) &&
+        Number.isFinite(habit.completed) &&
+        Number.isFinite(habit.expected)
+      ).map((habit) => ({
+        habitId: habit.habitId,
+        title: habit.title.slice(0, 120),
+        completed: safeCount(habit.completed),
+        expected: safeCount(habit.expected),
+        percent: Math.min(100, Math.max(0, habit.percent)),
+      })),
+      habitCheckins: safeCount(value.habitCheckins),
+      expectedHabitCheckins: safeCount(value.expectedHabitCheckins),
+      habitPercent: Math.min(100, Math.max(0, Number(value.habitPercent) || 0)),
+      challengeCount: safeCount(value.challengeCount),
+      lockInCount: safeCount(value.lockInCount),
+      totalWins: safeCount(value.totalWins),
+      generatedAt: typeof value.generatedAt === "string" ? value.generatedAt : "",
+      notificationRecordedAt: typeof value.notificationRecordedAt === "string"
+        ? value.notificationRecordedAt
+        : null,
+      systemNotificationSentAt: typeof value.systemNotificationSentAt === "string"
+        ? value.systemNotificationSentAt
+        : null,
+    };
   }
 
   function recordComparable(type, item) {
@@ -506,13 +550,17 @@
     for (const entry of incomingRecords) {
       if (!entry || !isValidEntityId(entry.id) || !entry.value || typeof entry.value !== "object") continue;
       if (!isValidVersion(entry.version)) continue;
+      const incomingValue = type === "monthlySummaries"
+        ? sanitizeMonthlySummary(entry.value, entry.id)
+        : clone(entry.value);
+      if (!incomingValue) continue;
       const localVersion = versionMap(type)[entry.id];
       const remoteVersion = entry.version;
       const tombstone = metadata.tombstones[type][entry.id];
       const shouldApplyRemote = compareVersions(remoteVersion, localVersion) > 0 &&
         compareVersions(remoteVersion, tombstone) > 0;
       if (shouldApplyRemote) {
-        local[entry.id] = clone(entry.value);
+        local[entry.id] = incomingValue;
         versionMap(type)[entry.id] = remoteVersion;
         delete metadata.tombstones[type][entry.id];
       }
@@ -549,7 +597,7 @@
   function mergeIncomingSnapshot(incoming, source) {
     if (!incoming || incoming.kind !== "snapshot" || incoming.version !== 1 ||
         typeof incoming.deviceId !== "string" || incoming.deviceId === metadata.deviceId) return false;
-    const encodedSize = JSON.stringify(incoming).length;
+    const encodedSize = new Blob([JSON.stringify(incoming)]).size;
     if (encodedSize > MAX_SYNC_BYTES) {
       throw new Error("The other device sent more data than Questify can safely sync at once.");
     }
@@ -698,36 +746,96 @@
     };
   }
 
-  function sendPayload(connection, value) {
+  function supportsGzipCompression() {
+    return typeof CompressionStream === "function" &&
+      typeof DecompressionStream === "function" &&
+      typeof TextEncoder === "function" &&
+      typeof TextDecoder === "function" &&
+      typeof Blob !== "undefined" &&
+      typeof Blob.prototype.stream === "function" &&
+      typeof Response === "function";
+  }
+
+  async function compressToBase64(text) {
+    const stream = new Blob([text]).stream().pipeThrough(new CompressionStream("gzip"));
+    const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+    let binary = "";
+    for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+      binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+    }
+    return btoa(binary);
+  }
+
+  async function decompressFromBase64(encoded) {
+    const binary = atob(encoded);
+    const compressedBytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) {
+      compressedBytes[index] = binary.charCodeAt(index);
+    }
+    const stream = new Blob([compressedBytes])
+      .stream()
+      .pipeThrough(new DecompressionStream("gzip"));
+    const reader = stream.getReader();
+    const decoder = new TextDecoder();
+    let text = "";
+    let decodedBytes = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      decodedBytes += value.byteLength;
+      if (decodedBytes > MAX_SYNC_BYTES) {
+        await reader.cancel();
+        throw new Error("The other device sent more data than Questify can safely sync at once.");
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+    return text + decoder.decode();
+  }
+
+  async function sendPayload(connection, value) {
     if (!connection?.open) return;
     const serialized = JSON.stringify(value);
-    if (serialized.length > MAX_SYNC_BYTES) {
+    const serializedBytes = new Blob([serialized]).size;
+    if (serializedBytes > MAX_SYNC_BYTES) {
       setStatus("error", "This sync update exceeds the 10 MB safety limit. Remove large images or notes, then retry.");
       return;
     }
-    if (serialized.length <= CHUNK_BYTES) {
+    if (serializedBytes <= CHUNK_BYTES) {
       connection.send(value);
       return;
     }
+    let transferData = serialized;
+    let encoding = "json";
+    if (connection._questifyCanReceiveGzip && supportsGzipCompression()) {
+      const compressed = await compressToBase64(serialized);
+      if (compressed.length < serialized.length) {
+        transferData = compressed;
+        encoding = "gzip-base64";
+      }
+    }
     const transferId = randomHex(8);
-    const total = Math.ceil(serialized.length / CHUNK_BYTES);
+    const total = Math.ceil(transferData.length / CHUNK_BYTES);
     for (let index = 0; index < total; index += 1) {
       connection.send({
         kind: "chunk",
         transferId,
         index,
         total,
-        data: serialized.slice(index * CHUNK_BYTES, (index + 1) * CHUNK_BYTES),
+        encoding,
+        data: transferData.slice(index * CHUNK_BYTES, (index + 1) * CHUNK_BYTES),
       });
     }
   }
 
   function sendSnapshot(connection) {
-    try {
-      sendPayload(connection, createSnapshot());
-    } catch (error) {
+    const reportFailure = (error) => {
       console.error("Could not prepare Questify sync data:", error);
       setStatus("error", "Questify couldn't prepare this device's data for sync.");
+    };
+    try {
+      sendPayload(connection, createSnapshot()).catch(reportFailure);
+    } catch (error) {
+      reportFailure(error);
     }
   }
 
@@ -812,15 +920,24 @@
     const video = document.getElementById("sync-scanner-video");
     const decoder = global.jsQR;
     if (video && decoder && video.readyState >= 2 && video.videoWidth > 0 &&
-        Date.now() - lastScannerDecodeAt >= 150) {
+        Date.now() - lastScannerDecodeAt >= SCANNER_DECODE_INTERVAL_MS) {
       lastScannerDecodeAt = Date.now();
-      const context = scannerCanvas.getContext("2d", { willReadFrequently: true });
-      if (context) {
-        scannerCanvas.width = video.videoWidth;
-        scannerCanvas.height = video.videoHeight;
+      try {
+        const context = scannerCanvas.getContext("2d", { willReadFrequently: true });
+        if (!context) {
+          throw new Error("Questify couldn't prepare the camera image for QR scanning.");
+        }
+        const scale = Math.min(
+          1,
+          MAX_SCANNER_DECODE_DIMENSION / Math.max(video.videoWidth, video.videoHeight)
+        );
+        scannerCanvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+        scannerCanvas.height = Math.max(1, Math.round(video.videoHeight * scale));
         context.drawImage(video, 0, 0, scannerCanvas.width, scannerCanvas.height);
         const image = context.getImageData(0, 0, scannerCanvas.width, scannerCanvas.height);
-        const result = decoder(image.data, image.width, image.height, { inversionAttempts: "attemptBoth" });
+        const result = decoder(image.data, image.width, image.height, {
+          inversionAttempts: "dontInvert",
+        });
         if (result?.data) {
           try {
             acceptScannedInvite(result.data);
@@ -832,6 +949,11 @@
             if (message) message.textContent = scannerMessage;
           }
         }
+      } catch (error) {
+        console.error("Could not decode a Questify pairing QR frame:", error);
+        stopScanner();
+        setStatus("error", "The camera opened, but Questify couldn't decode the QR image. Reopen the scanner and try a brighter, larger code.");
+        return;
       }
     }
     scannerFrame = requestAnimationFrame(scanScannerFrame);
@@ -851,7 +973,11 @@
       }
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: false,
-        video: { facingMode: { ideal: "environment" } },
+        video: {
+          facingMode: { ideal: "environment" },
+          width: { ideal: MAX_SCANNER_DECODE_DIMENSION },
+          height: { ideal: 720 },
+        },
       });
       if (!scannerOpen || requestId !== scannerRequestId) {
         stream.getTracks().forEach((track) => track.stop());
@@ -1241,6 +1367,10 @@
     connection.on("open", () => {
       if (connection._questifyOpenTimeout) clearTimeout(connection._questifyOpenTimeout);
       connection._questifyOpenTimeout = null;
+      connection.send({
+        type: "sync-capabilities",
+        compression: supportsGzipCompression() ? "gzip" : "none",
+      });
       const paired = knownDevice || metadata.pairedDevices.find((item) => item.peerId === connection.peer);
       if (paired) {
         connection._questifyPaired = true;
@@ -1259,7 +1389,12 @@
     connection.on("data", (data) => {
       try {
         if (data?.kind === "chunk") {
-          receiveChunk(connection, data);
+          receiveChunk(connection, data).catch((error) => {
+            console.error("Questify rejected a device sync data chunk:", error);
+            setStatus("error", error instanceof Error
+              ? error.message
+              : "A sync data chunk could not be processed.");
+          });
           return;
         }
         handleMessage(connection, data);
@@ -1303,25 +1438,35 @@
     }
   }
 
-  function receiveChunk(connection, chunk) {
+  async function receiveChunk(connection, chunk) {
     if (!Number.isSafeInteger(chunk.total) || chunk.total < 1 || chunk.total > 512 ||
         !Number.isSafeInteger(chunk.index) || chunk.index < 0 || chunk.index >= chunk.total ||
-        typeof chunk.transferId !== "string" || typeof chunk.data !== "string") {
+        typeof chunk.transferId !== "string" || typeof chunk.data !== "string" ||
+        !["json", "gzip-base64"].includes(chunk.encoding || "json")) {
       throw new Error("The other device sent an invalid sync data chunk.");
     }
+    const encoding = chunk.encoding || "json";
     let buffer = chunkBuffers.get(chunk.transferId);
     if (!buffer) {
-      buffer = { total: chunk.total, parts: new Array(chunk.total), received: 0, size: 0, connection };
+      buffer = {
+        total: chunk.total,
+        encoding,
+        parts: new Array(chunk.total),
+        received: 0,
+        size: 0,
+        connection,
+      };
       chunkBuffers.set(chunk.transferId, buffer);
     }
-    if (buffer.total !== chunk.total || buffer.connection !== connection) {
+    if (buffer.total !== chunk.total || buffer.encoding !== encoding ||
+        buffer.connection !== connection) {
       chunkBuffers.delete(chunk.transferId);
       throw new Error("The other device sent inconsistent sync data chunks.");
     }
     if (buffer.parts[chunk.index] === undefined) {
       buffer.parts[chunk.index] = chunk.data;
       buffer.received += 1;
-      buffer.size += chunk.data.length;
+      buffer.size += new Blob([chunk.data]).size;
     } else if (buffer.parts[chunk.index] !== chunk.data) {
       chunkBuffers.delete(chunk.transferId);
       throw new Error("The other device sent conflicting sync data chunks.");
@@ -1334,8 +1479,15 @@
       chunkBuffers.delete(chunk.transferId);
       let message;
       try {
-        message = JSON.parse(buffer.parts.join(""));
+        const joined = buffer.parts.join("");
+        message = JSON.parse(buffer.encoding === "gzip-base64"
+          ? await decompressFromBase64(joined)
+          : joined);
       } catch (error) {
+        if (error instanceof Error &&
+            error.message === "The other device sent more data than Questify can safely sync at once.") {
+          throw error;
+        }
         connection.close();
         throw new Error("A sync update arrived incomplete. Questify will reconnect and request it again.");
       }
@@ -1345,6 +1497,11 @@
 
   function handleMessage(connection, message) {
     if (!message || typeof message !== "object") return;
+    if (message.type === "sync-capabilities") {
+      connection._questifyCanReceiveGzip =
+        message.compression === "gzip" && supportsGzipCompression();
+      return;
+    }
     if (message.type === "pair-request") {
       if (!pendingInvite || pendingInvite.expiresAt <= Date.now() || message.token !== pendingInvite.token) {
         connection.send({ type: "pair-rejected", reason: "This QR code has expired. Create a new one." });
